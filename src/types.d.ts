@@ -4,7 +4,8 @@
 export interface BleGatewayAdapterConfig {
     /**
      * HCI device selector. Either a controller MAC (BD_ADDR, e.g. "AA:BB:CC:DD:EE:FF") —
-     * stable across reboots — or a numeric hciX index for legacy configs.
+     * stable across reboots — or a numeric hciX index for legacy configs, or "none":
+     * no controller of its own, only remote radios.
      */
     hciDevice: number | string;
     /** Duration (ms) of the one-shot diagnostic scan triggered from the admin UI. */
@@ -39,6 +40,12 @@ export interface BlePacket {
     rssi: number;
     /** Date.now() when the gateway received the advertisement. */
     ts: number;
+    /**
+     * Which radio heard it: "local" for the gateway's own controller, otherwise
+     * the id of a remote radio (an app that registered as one). Gateways before
+     * 0.3.0 do not send it.
+     */
+    radio?: string;
     /** Whether the device accepts connections (advertising type). */
     connectable?: boolean;
     localName?: string;

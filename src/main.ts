@@ -23,6 +23,16 @@ import { GattProxy } from './lib/gatt-proxy';
 import { applyNobleHciPatch } from './lib/noble-hci-patch';
 import { normalizeUuid } from './lib/uuid';
 import { bluetoothControllerUsers, claimBluetoothController, usedBySuffix } from './lib/used-resources';
+import {
+    instanceOf,
+    LOCAL_RADIO,
+    parseRadioAdvertisements,
+    RADIO_ADVERTISEMENTS,
+    RADIO_HEARTBEAT_MS,
+    RADIO_MESSAGE_TYPE,
+    RadioRegistry,
+    type RemoteRadio,
+} from './lib/radios';
 
 interface HciAdapterInfo {
     value: number | string;
@@ -43,6 +53,10 @@ const PERIPHERAL_FRESH_MS = 30000;
 const SCAN_SILENCE_MS = 60000;
 // A controller that stays lost this long makes the adapter restart itself.
 const POWER_LOSS_RESTART_MS = 15000;
+// The value of `hciDevice` for "no controller of its own, only remote radios".
+const NO_CONTROLLER = 'none';
+// How often silent radios are looked for.
+const RADIO_SWEEP_MS = 30000;
 const GATT_COMMANDS = new Set([
     'gattConnect',
     'gattSubscribe',
@@ -228,7 +242,10 @@ class BleGatewayAdapter extends Adapter {
     // subscriberIds whose `.alive` foreign state we currently watch
     private watchedAlive: Set<string> = new Set();
     // Active diagnostic-scan collector (admin "scan" button); null when idle.
-    private diag: Map<string, { address: string; localName: string; rssi: number }> | null = null;
+    private diag: Map<string, { address: string; localName: string; rssi: number; radio: string }> | null = null;
+    // Apps that scan for us (see lib/radios.ts).
+    private readonly radios = new RadioRegistry();
+    private radioTimer: ioBroker.Interval | undefined;
 
     // GATT connections on behalf of other instances.
     private readonly gatt: GattProxy;
@@ -274,7 +291,18 @@ class BleGatewayAdapter extends Adapter {
         await this.setStateAsync('info.subscribers', 0, true);
         await this.setStateAsync('info.subscriptions', '[]', true);
         await this.setStateAsync('info.connections', 0, true);
+        await this.setStateAsync('info.radios', 0, true);
+        // Radios register again after a restart; until then none of them is connected.
+        const radioStates = await this.getStatesAsync('radios.*.connected').catch(() => ({}));
+        for (const id of Object.keys(radioStates || {})) {
+            await this.setForeignStateAsync(id, false, true).catch(() => undefined);
+        }
+        this.radioTimer = this.setInterval(() => this.sweepRadios(), RADIO_SWEEP_MS);
 
+        if (this.noController()) {
+            this.log.info('ble-gateway ready — no Bluetooth controller of its own, only remote radios.');
+            return;
+        }
         if (process.platform !== 'linux' && process.platform !== 'darwin') {
             this.log.warn(
                 `BLE scanning requires Linux (BlueZ) or macOS. Current platform: ${process.platform}. ` +
@@ -286,6 +314,15 @@ class BleGatewayAdapter extends Adapter {
         this.log.info('ble-gateway ready — waiting for subscribers (no BLE port opened until first subscribe).');
     }
 
+    // The source "none": no controller of its own, only remote radios.
+    private noController(): boolean {
+        return (
+            String(this.config.hciDevice ?? '')
+                .trim()
+                .toLowerCase() === NO_CONTROLLER
+        );
+    }
+
     private onUnload(cb: () => void): void {
         this.stopping = true;
         if (this.pruneTimer) {
@@ -295,6 +332,14 @@ class BleGatewayAdapter extends Adapter {
         if (this.powerLossTimer) {
             this.clearTimeout(this.powerLossTimer);
             this.powerLossTimer = undefined;
+        }
+        if (this.radioTimer) {
+            this.clearInterval(this.radioTimer);
+            this.radioTimer = undefined;
+        }
+        // Tell the apps at once rather than letting them find out from `alive`.
+        for (const radio of this.radios.clear()) {
+            this.pushToRadio(radio, { op: 'bye', reason: 'stopping' });
         }
         const finish = (): void => {
             try {
@@ -426,6 +471,13 @@ class BleGatewayAdapter extends Adapter {
 
     // Resolve the configured (or given) controller to its current hciX id.
     private async resolveController(value: number | string | undefined = this.config.hciDevice): Promise<number> {
+        if (
+            String(value ?? '')
+                .trim()
+                .toLowerCase() === NO_CONTROLLER
+        ) {
+            throw new Error('This gateway has no Bluetooth controller of its own (source "none", only remote radios)');
+        }
         // Once noble runs on the configured controller, do not probe the HCI
         // devices again: the probe opens raw sockets next to noble's and takes
         // ~2 s — too much for every gattConnect and subscribe.
@@ -656,6 +708,12 @@ class BleGatewayAdapter extends Adapter {
                 }
             }
         }
+        this.dispatch(adv, LOCAL_RADIO);
+    }
+
+    // An advertisement of any radio, the own controller's or a remote one's:
+    // to the diagnostic scan and to every matching subscription.
+    private dispatch(adv: Advertisement, radio: string): void {
         if (this.diag) {
             const prev = this.diag.get(adv.address);
             if (!prev || (adv.localName && !prev.localName)) {
@@ -663,6 +721,7 @@ class BleGatewayAdapter extends Adapter {
                     address: adv.address,
                     localName: adv.localName || '',
                     rssi: adv.rssi,
+                    radio,
                 });
             }
         }
@@ -681,7 +740,7 @@ class BleGatewayAdapter extends Adapter {
                 }
                 sub.lastSent.set(adv.address, now);
             }
-            this.deliver(sub, adv, now);
+            this.deliver(sub, adv, now, radio);
         }
     }
 
@@ -717,13 +776,14 @@ class BleGatewayAdapter extends Adapter {
         return true;
     }
 
-    private deliver(sub: Subscription, adv: Advertisement, ts: number): void {
+    private deliver(sub: Subscription, adv: Advertisement, ts: number, radio: string): void {
         const packet: BlePacket = {
             subscriptionId: sub.subscriptionId,
             address: adv.address,
             addressType: adv.addressType,
             rssi: adv.rssi,
             ts,
+            radio,
         };
         if (adv.connectable !== undefined) {
             packet.connectable = adv.connectable;
@@ -764,13 +824,24 @@ class BleGatewayAdapter extends Adapter {
             case 'unsubscribe':
                 await this.handleUnsubscribe(obj);
                 break;
+            case 'clientSubscribe':
+                await this.handleRadioRegister(obj);
+                break;
+            case 'clientUnsubscribe':
+            case 'clientSubscribeError':
+                await this.handleRadioGone(obj);
+                break;
+            case RADIO_ADVERTISEMENTS:
+                this.handleRadioAdvertisements(obj);
+                break;
             case 'getStatus':
                 if (obj.callback) {
                     this.sendTo(
                         obj.from,
                         obj.command,
                         {
-                            controller: this.controllerInfo(),
+                            controller: this.noController() ? null : this.controllerInfo(),
+                            radios: this.radios.info(),
                             subscribers: new Set([...this.subscriptions.values()].map(s => s.subscriberId)).size,
                             subscriptions: [...this.subscriptions.values()].map(s => ({
                                 subscriber: s.subscriberId,
@@ -797,12 +868,149 @@ class BleGatewayAdapter extends Adapter {
                 // controllers other instances announced (js-controller 8) stay visible, but are marked
                 const users = await bluetoothControllerUsers(this);
                 adapters = adapters.map(a => ({ ...a, label: `${a.label}${usedBySuffix(users, a.label)}` }));
+                // a label of the translation files, so jsonConfig translates it
+                adapters.push({ value: NO_CONTROLLER, label: 'None - only remote radios (apps)' });
                 if (obj.callback) {
                     this.sendTo(obj.from, obj.command, adapters, obj.callback);
                 }
                 break;
             }
         }
+    }
+
+    // ---- remote radios ----------------------------------------------------
+
+    // `clientSubscribe` of an app through the web adapter's socket: a radio
+    // registers, or renews its registration (see lib/radios.ts).
+    private async handleRadioRegister(obj: ioBroker.Message): Promise<void> {
+        const reply = (payload: Record<string, unknown>): void => {
+            if (obj.callback) {
+                this.sendTo(obj.from, obj.command, payload, obj.callback);
+            }
+        };
+        const msg = (obj.message || {}) as { type?: string; sid?: string; data?: unknown };
+        if (msg.type !== RADIO_MESSAGE_TYPE) {
+            reply({ accepted: false, error: `Unknown message type "${String(msg.type)}"` });
+            return;
+        }
+        const via = instanceOf(obj.from);
+        const result = this.radios.register(via, String(msg.sid || ''), msg.data);
+        if ('error' in result) {
+            this.log.warn(`Registration of a remote radio through ${via} refused: ${result.error}`);
+            reply({ accepted: false, error: result.error });
+            return;
+        }
+        const { radio, isNew, replaced } = result;
+        if (isNew || replaced) {
+            this.log.info(
+                `Remote radio "${radio.name}" (${radio.id}${radio.device ? `, ${radio.device}` : ''}) ` +
+                    `connected through ${via}${replaced ? ' again' : ''}`,
+            );
+            await this.radioObjects(radio, true);
+            await this.updateRadioStates();
+        }
+        reply({ accepted: true, heartbeat: RADIO_HEARTBEAT_MS, token: radio.token, radioId: radio.id });
+    }
+
+    // The socket of a radio closed (`clientUnsubscribe`), or a push to it found
+    // nobody subscribed (`clientSubscribeError`). Neither is answered.
+    private async handleRadioGone(obj: ioBroker.Message): Promise<void> {
+        const msg = (obj.message || {}) as { type?: string | string[]; sid?: string; reason?: string };
+        const types = Array.isArray(msg.type) ? msg.type : [msg.type];
+        if (!types.includes(RADIO_MESSAGE_TYPE) || !msg.sid) {
+            return;
+        }
+        const removed = this.radios.removeSocket(instanceOf(obj.from), String(msg.sid));
+        await this.radiosGone(removed, msg.reason || obj.command);
+    }
+
+    private handleRadioAdvertisements(obj: ioBroker.Message): void {
+        const reply = (payload: Record<string, unknown>): void => {
+            if (obj.callback) {
+                this.sendTo(obj.from, obj.command, payload, obj.callback);
+            }
+        };
+        const parsed = parseRadioAdvertisements(obj.message);
+        if ('error' in parsed) {
+            reply({ error: parsed.error, code: parsed.code });
+            return;
+        }
+        const radio = this.radios.byToken(parsed.token);
+        // A token is only good through the socket it was handed out on.
+        if (!radio || radio.via !== instanceOf(obj.from)) {
+            reply({ error: 'Unknown radio - register again', code: 'UNREGISTERED' });
+            return;
+        }
+        radio.lastSeen = Date.now();
+        radio.advertisements += parsed.advertisements.length;
+        for (const adv of parsed.advertisements) {
+            this.dispatch(adv, radio.id);
+        }
+        reply({ ok: true, accepted: parsed.advertisements.length, rejected: parsed.rejected });
+    }
+
+    private sweepRadios(): void {
+        const removed = this.radios.sweep();
+        if (removed.length) {
+            void this.radiosGone(removed, 'no message for three heartbeats');
+        }
+    }
+
+    private async radiosGone(removed: RemoteRadio[], reason: string): Promise<void> {
+        for (const radio of removed) {
+            this.log.info(`Remote radio "${radio.name}" (${radio.id}) disconnected (${reason})`);
+            await this.radioObjects(radio, false);
+        }
+        if (removed.length) {
+            await this.updateRadioStates();
+        }
+    }
+
+    // `radios.<id>` with its `connected` state; kept when the radio goes, so
+    // the user sees which tablet was there.
+    private async radioObjects(radio: RemoteRadio, connected: boolean): Promise<void> {
+        if (this.stopping) {
+            return;
+        }
+        try {
+            if (connected) {
+                await this.extendObjectAsync(`radios.${radio.id}`, {
+                    type: 'channel',
+                    common: { name: radio.name },
+                    native: { device: radio.device, app: radio.app, via: radio.via },
+                });
+                await this.extendObjectAsync(`radios.${radio.id}.connected`, {
+                    type: 'state',
+                    common: {
+                        name: 'Connected',
+                        type: 'boolean',
+                        role: 'indicator.reachable',
+                        read: true,
+                        write: false,
+                        def: false,
+                    },
+                    native: {},
+                });
+            }
+            await this.setStateAsync(`radios.${radio.id}.connected`, connected, true);
+        } catch (e) {
+            this.log.debug(`Objects of radio ${radio.id}: ${(e as Error).message}`);
+        }
+    }
+
+    private async updateRadioStates(): Promise<void> {
+        if (this.stopping) {
+            return;
+        }
+        await this.setStateAsync('info.radios', this.radios.size, true);
+        if (this.noController()) {
+            await this.setStateAsync('info.connection', this.radios.size > 0, true);
+        }
+    }
+
+    // A message to the app of a radio, through its web adapter's socket.
+    private pushToRadio(radio: RemoteRadio, d: Record<string, unknown>): void {
+        this.sendTo(radio.via, 'im', { m: RADIO_MESSAGE_TYPE, s: radio.sid, d });
     }
 
     // ---- GATT proxy -------------------------------------------------------
@@ -923,7 +1131,8 @@ class BleGatewayAdapter extends Adapter {
         let registered = false;
 
         try {
-            const hci = await this.resolveController();
+            // Without a controller of its own the remote radios are the only source.
+            const hci = this.noController() ? -1 : await this.resolveController();
             // Register before starting the scan, so an unsubscribe of another
             // subscriber that runs in the meantime sees us and does not stop
             // the scan we are about to rely on.
@@ -935,8 +1144,10 @@ class BleGatewayAdapter extends Adapter {
                 lastSent: new Map(),
             });
             registered = true;
-            await this.ensureNoble(hci);
-            await this.ensureScanning();
+            if (hci >= 0) {
+                await this.ensureNoble(hci);
+                await this.ensureScanning();
+            }
         } catch (e) {
             if (registered) {
                 if (previous) {
@@ -952,10 +1163,10 @@ class BleGatewayAdapter extends Adapter {
         }
 
         await this.watchAlive(subscriberId);
-        await this.setStateAsync('info.connection', true, true);
+        await this.setStateAsync('info.connection', this.noController() ? this.radios.size > 0 : true, true);
         await this.updateInfoStates();
         this.log.info(`Subscribed ${key} (filter: ${JSON.stringify(filter)})`);
-        reply({ ok: true, controller: this.controllerInfo() });
+        reply({ ok: true, controller: this.noController() ? null : this.controllerInfo() });
     }
 
     private async handleUnsubscribe(obj: ioBroker.Message): Promise<void> {
@@ -1003,14 +1214,23 @@ class BleGatewayAdapter extends Adapter {
 
         // Claim the slot before the first await, so a second scan request
         // arriving meanwhile is rejected instead of running in parallel.
-        const diag = new Map<string, { address: string; localName: string; rssi: number }>();
+        const diag = new Map<string, { address: string; localName: string; rssi: number; radio: string }>();
         this.diag = diag;
         try {
-            await this.openController(
-                msg.hciDevice !== undefined && msg.hciDevice !== '' ? msg.hciDevice : this.config.hciDevice,
-            );
-            await this.ensureScanning();
-            this.log.info(`Diagnostic scan on hci${this.currentHci} for ${ms} ms...`);
+            const controller =
+                msg.hciDevice !== undefined && msg.hciDevice !== '' ? msg.hciDevice : this.config.hciDevice;
+            if (
+                String(controller ?? '')
+                    .trim()
+                    .toLowerCase() === NO_CONTROLLER
+            ) {
+                // Only what the remote radios deliver meanwhile.
+                this.log.info(`Diagnostic scan of ${this.radios.size} remote radio(s) for ${ms} ms...`);
+            } else {
+                await this.openController(controller);
+                await this.ensureScanning();
+                this.log.info(`Diagnostic scan on hci${this.currentHci} for ${ms} ms...`);
+            }
             await this.delay(ms);
             const list = [...diag.values()]
                 .filter(d => matchesPrefix(d.localName, prefixes))

@@ -222,6 +222,27 @@
         "def": 0
       },
       "native": {}
+    },
+    {
+      "_id": "info.radios",
+      "type": "state",
+      "common": {
+        "role": "value",
+        "name": "Connected remote radios",
+        "type": "number",
+        "read": true,
+        "write": false,
+        "def": 0
+      },
+      "native": {}
+    },
+    {
+      "_id": "radios",
+      "type": "folder",
+      "common": {
+        "name": "Remote radios (apps that scan for the gateway)"
+      },
+      "native": {}
     }
   ]
 }

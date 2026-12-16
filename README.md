@@ -37,9 +37,40 @@ Other adapters subscribe with a packet filter (MAC, service UUID, name prefix, m
 ## Configuration
 
 On the **Main settings** tab choose the **Bluetooth adapter** by MAC address
-(BD_ADDR — stable across reboots, unlike the `hciX` numbering). The
-**Diagnostics** tab offers a one-shot scan to verify the controller and a status
-button showing active subscriptions.
+(BD_ADDR — stable across reboots, unlike the `hciX` numbering), or **None** to
+use only remote radios (see below) — then the gateway needs no Bluetooth on
+the host at all. The **Diagnostics** tab offers a one-shot scan to verify the
+controller and a status button showing active subscriptions and radios.
+
+## Remote radios
+
+An app can scan for the gateway: ioBroker.visu for Android does it while it is
+connected locally. Its advertisements reach the subscribers like those of the
+own controller, with `radio` naming where they came from (`"local"` for the own
+controller). The app talks to the gateway through the socket of the web adapter
+it is logged in to — no port, login or certificate of its own:
+
+```
+  app ── clientSubscribe('ble-gateway.0', 'radio', hello) ──▶ web.0 ──▶ ble-gateway.0
+      ◀─ { accepted: true, heartbeat: 60000, token, radioId } ───────────
+  app ── sendTo('ble-gateway.0', 'radio:advertisements', { token, items }) ──▶
+      ◀─ { ok: true, accepted, rejected } | { error, code: 'UNREGISTERED' | 'INVALID_PAYLOAD' }
+  ble-gateway.0 ── sendTo('web.0', 'im', { m: 'radio', s: sid, d: { op: 'bye', … } }) ──▶ app
+```
+
+- `hello` is `{ id, name?, device?, app? }`; `id` is the radio's stable id
+  (1–64 letters, digits, `_`, `-`, not `local`). Every app arrives as `web.N`,
+  so the `token` says which radio a message is from.
+- An item is `{ address, rssi, addressType?, connectable?, data }`, `data` the
+  raw AD structures in base64 (advertisement and scan response concatenated) —
+  the item of ioBroker.ble's `gateway:advertisements`. At most 500 per message.
+- The app renews its registration every `heartbeat / 3`; a radio without a
+  message for three heartbeats is dropped, and so is one whose socket closes
+  (the web adapter sends `clientUnsubscribe`). `UNREGISTERED` means: register
+  again (the gateway was restarted).
+- `radios.<id>.connected` shows each radio, `info.radios` how many are
+  connected. With **None**, `info.connection` is true while at least one is.
+- GATT through a remote radio is not there yet.
 
 ## Message protocol (for adapter authors)
 
@@ -82,6 +113,7 @@ Implement a `message` handler in your adapter. Binary fields arrive as **HEX str
     addressType: 'public',
     rssi: -67,
     ts: 1717000000000,
+    radio: 'local',                            // or the id of the remote radio that heard it (0.3.0)
     connectable: true,
     localName: 'Govee_1234',
     txPowerLevel: -59,
@@ -202,6 +234,8 @@ service UUID as plain string, like before.
 | `info.subscribers`   | number  | Number of subscribed adapters            |
 | `info.subscriptions` | string  | JSON list of active subscriptions        |
 | `info.connections`   | number  | Open GATT connections                    |
+| `info.radios`        | number  | Connected remote radios                  |
+| `radios.<id>.connected` | boolean | A remote radio is registered          |
 
 ## Requirements
 
@@ -214,6 +248,11 @@ service UUID as plain string, like before.
    Placeholder for the next version (at the beginning of the line):
    ### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+* (@GermanBluefox) Remote radios: apps (ioBroker.visu for Android) register through the web adapter's socket and deliver the advertisements they receive; subscribers get them like those of the own controller, `blePacket.radio` names the radio
+* (@GermanBluefox) New Bluetooth adapter setting "None": the gateway uses only remote radios and needs no Bluetooth on the host
+* (@GermanBluefox) `getStatus` lists the remote radios; new states `info.radios` and `radios.<id>.connected`
+
 ### 0.2.1 (2026-12-02)
 * (@GermanBluefox) The settings page is translated into all languages (the translation files held texts of another adapter)
 * (@GermanBluefox) The controller is passed to noble directly instead of through the environment variable `NOBLE_HCI_DEVICE_ID`
