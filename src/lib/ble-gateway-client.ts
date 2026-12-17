@@ -119,6 +119,11 @@ export interface BleGattConnectOptions {
      * smaller of this and the device's MTU, see `BleGattConnection.mtu`.
      */
     mtu?: number;
+    /**
+     * Who connects (gateway 0.3.0): "local" for the gateway's own controller or the id of a
+     * remote radio. Without it the gateway takes the radio that heard the device best.
+     */
+    radio?: string;
 }
 
 export interface BleGattSubscribeOptions {
@@ -176,6 +181,8 @@ export class BleGattConnection {
      * `mtu - 3` bytes. 23 if the gateway is older than 0.2.0 and did not report it.
      */
     public readonly mtu: number;
+    /** Who connected: "local" (the gateway's own controller) or the id of a remote radio. */
+    public readonly radio: string;
     private readonly client: BleGatewayClient;
     private readonly notifyHandlers = new Map<string, (data: Buffer) => void>();
     private readonly disconnectHandlers: ((reason: string) => void)[] = [];
@@ -188,8 +195,10 @@ export class BleGattConnection {
         address: string,
         characteristics: BleGattCharacteristic[],
         mtu = 23,
+        radio = 'local',
     ) {
         this.client = client;
+        this.radio = radio;
         this.id = id;
         this.address = address;
         this.characteristics = characteristics;
@@ -425,6 +434,7 @@ export class BleGatewayClient {
             address: string;
             characteristics: BleGattCharacteristic[];
             mtu?: number;
+            radio?: string;
         }>(
             'gattConnect',
             {
@@ -432,11 +442,19 @@ export class BleGatewayClient {
                 discoverTimeoutMs,
                 connectTimeoutMs,
                 ...(opts.mtu ? { mtu: opts.mtu } : {}),
+                ...(opts.radio ? { radio: opts.radio } : {}),
             },
             // discovery + link + service discovery (10 s on the gateway) + margin
             discoverTimeoutMs + connectTimeoutMs + 15000,
         );
-        const conn = new BleGattConnection(this, r.connectionId, r.address, r.characteristics || [], r.mtu || 23);
+        const conn = new BleGattConnection(
+            this,
+            r.connectionId,
+            r.address,
+            r.characteristics || [],
+            r.mtu || 23,
+            r.radio || 'local',
+        );
         this.gattConnections.set(conn.id, conn);
         return conn;
     }

@@ -87,6 +87,12 @@ export interface GattConnectPayload {
      * this and the device's MTU; `mtu` of the answer reports it.
      */
     mtu?: number;
+    /**
+     * Who connects: "local" (the gateway's own controller) or the id of a
+     * remote radio. Without it the gateway takes the radio that heard the
+     * device best in the last 30 s, else its own controller.
+     */
+    radio?: string;
 }
 
 export interface GattCharacteristicInfo {
@@ -100,6 +106,8 @@ export interface GattCharacteristicInfo {
 export interface GattConnectResult {
     connectionId: string;
     address: string;
+    /** Who connected: "local" or the id of a remote radio. */
+    radio?: string;
     characteristics: GattCharacteristicInfo[];
     /**
      * Negotiated ATT MTU of the link. A write command (`withoutResponse`) carries
@@ -173,6 +181,8 @@ export interface GattConnectionInfo {
     owner: string;
     address: string;
     since: number;
+    /** "local" or the id of a remote radio. */
+    radio?: string;
 }
 
 /** Info about the active HCI controller, returned on subscribe/getStatus. */

@@ -76,7 +76,45 @@ it is logged in to — no port, login or certificate of its own:
   registration unsubscribes and subscribes again.
 - `radios.<id>.connected` shows each radio, `info.radios` how many are
   connected. With **None**, `info.connection` is true while at least one is.
-- GATT through a remote radio is not there yet.
+
+### GATT through a remote radio
+
+A radio can connect devices for the gateway too — the commands of the
+[GATT proxy](#gatt-proxy) then run on the tablet. Two sides have to agree:
+
+- the app offers it: its `hello` carries `gatt: true`, a `key` (16–128 letters,
+  digits, `_`, `-`; the app's own secret, made once) and `maxConnections`
+  (1–16, default 4);
+- the user of the gateway allows it: `radios.<id>.allowGatt` (created with the
+  radio, `false` at first). The gateway keeps a hash of the key in the radio's
+  object; a radio that registers under the same id with another key loses the
+  approval again, so a second device that takes over the id gets nothing.
+
+`gattConnect` picks who connects: `radio: "local"` or the id of a radio, or,
+without `radio`, the radio that heard the device best in the last 30 s (the own
+controller wins a tie), else the own controller; with neither it waits up to
+`discoverTimeoutMs` for an allowed radio to hear it. The answer names it in
+`radio`; `getStatus` lists every connection with its `radio`. The radio's link
+works like the own one — the owner gets `gattNotify` and `gattDisconnected` the
+same way, and the gateway closes a radio's connections when the radio goes, when
+`allowGatt` is withdrawn and when their owner stops.
+
+Between gateway and app, through the same socket:
+
+```
+  ble-gateway.0 ── sendToUI({ op: 'connect', req, address, connectTimeoutMs, mtu? }) ──▶ app
+  ble-gateway.0 ── sendToUI({ op: 'write' | 'subscribe' | …, req, conn, characteristic, service?, … }) ──▶ app
+  app ── sendTo('ble-gateway.0', 'radio:result', { token, req, ok: true, conn?, characteristics?, mtu?, data?, descriptors? }) ──▶
+      or { token, req, error }       ◀─ { ok: true } | { error, code: 'STALE' } (nothing waits for it any more)
+  app ── sendTo('ble-gateway.0', 'radio:notify', { token, conn, service, characteristic, data }) ──▶
+  app ── sendTo('ble-gateway.0', 'radio:disconnected', { token, conn, reason }) ──▶
+  ble-gateway.0 ── sendToUI({ op: 'gatt', allowed }) ──▶ app            allowGatt changed
+```
+
+`conn` is the app's number of a connection, `req` the gateway's number of a
+request; `gattAllowed` in the answer to the registration says whether the
+radio may connect devices at that moment. An app that gets `STALE` to the
+result of a `connect` drops the link it made.
 
 ## Message protocol (for adapter authors)
 
@@ -139,7 +177,7 @@ UUIDs may be short (`fff1`) or long. Every command answers `{ ok: true, … }` o
 
 | Command               | Payload                                                              | Answer                                                   |
 |-----------------------|----------------------------------------------------------------------|----------------------------------------------------------|
-| `gattConnect`         | `{ address, discoverTimeoutMs?, connectTimeoutMs?, mtu? }`           | `{ ok, connectionId, address, characteristics[], mtu }`  |
+| `gattConnect`         | `{ address, discoverTimeoutMs?, connectTimeoutMs?, mtu?, radio? }`   | `{ ok, connectionId, address, characteristics[], mtu, radio }` |
 | `gattSubscribe`       | `{ connectionId, characteristic, service?, passive? }`               | `{ ok }`                                                 |
 | `gattUnsubscribe`     | `{ connectionId, characteristic, service? }`                         | `{ ok }`                                                 |
 | `gattWrite`           | `{ connectionId, characteristic, service?, data, withoutResponse? }` | `{ ok }`                                                 |
@@ -242,6 +280,7 @@ service UUID as plain string, like before.
 | `info.connections`   | number  | Open GATT connections                    |
 | `info.radios`        | number  | Connected remote radios                  |
 | `radios.<id>.connected` | boolean | A remote radio is registered          |
+| `radios.<id>.allowGatt` | boolean | The radio may connect devices (set by the user) |
 
 ## Requirements
 
@@ -258,6 +297,7 @@ service UUID as plain string, like before.
 * (@GermanBluefox) Remote radios: apps (ioBroker.visu for Android) register through the web adapter's socket and deliver the advertisements they receive; subscribers get them like those of the own controller, `blePacket.radio` names the radio
 * (@GermanBluefox) New Bluetooth adapter setting "None": the gateway uses only remote radios and needs no Bluetooth on the host
 * (@GermanBluefox) `getStatus` lists the remote radios; new states `info.radios` and `radios.<id>.connected`
+* (@GermanBluefox) GATT through remote radios: a radio that offers it and that the user allowed (`radios.<id>.allowGatt`) connects devices for the gateway; `gattConnect` takes the radio that heard the device best, or the one named in `radio`
 
 ### 0.2.1 (2026-12-02)
 * (@GermanBluefox) The settings page is translated into all languages (the translation files held texts of another adapter)

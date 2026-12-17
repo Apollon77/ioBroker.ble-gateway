@@ -87,13 +87,16 @@ class BleGattConnection {
      * `mtu - 3` bytes. 23 if the gateway is older than 0.2.0 and did not report it.
      */
     mtu;
+    /** Who connected: "local" (the gateway's own controller) or the id of a remote radio. */
+    radio;
     client;
     notifyHandlers = new Map();
     disconnectHandlers = [];
     closed = false;
     // Internal: created by BleGatewayClient.gattConnect().
-    constructor(client, id, address, characteristics, mtu = 23) {
+    constructor(client, id, address, characteristics, mtu = 23, radio = 'local') {
         this.client = client;
+        this.radio = radio;
         this.id = id;
         this.address = address;
         this.characteristics = characteristics;
@@ -293,10 +296,11 @@ class BleGatewayClient {
             discoverTimeoutMs,
             connectTimeoutMs,
             ...(opts.mtu ? { mtu: opts.mtu } : {}),
+            ...(opts.radio ? { radio: opts.radio } : {}),
         }, 
         // discovery + link + service discovery (10 s on the gateway) + margin
         discoverTimeoutMs + connectTimeoutMs + 15000);
-        const conn = new BleGattConnection(this, r.connectionId, r.address, r.characteristics || [], r.mtu || 23);
+        const conn = new BleGattConnection(this, r.connectionId, r.address, r.characteristics || [], r.mtu || 23, r.radio || 'local');
         this.gattConnections.set(conn.id, conn);
         return conn;
     }
