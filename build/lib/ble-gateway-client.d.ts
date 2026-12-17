@@ -40,6 +40,11 @@ export interface BleGattConnectOptions {
      * smaller of this and the device's MTU, see `BleGattConnection.mtu`.
      */
     mtu?: number;
+    /**
+     * Who connects (gateway 0.3.0): "local" for the gateway's own controller or the id of a
+     * remote radio. Without it the gateway takes the radio that heard the device best.
+     */
+    radio?: string;
 }
 export interface BleGattSubscribeOptions {
     /** Service UUID — only needed when the characteristic UUID exists in several services. */
@@ -78,11 +83,13 @@ export declare class BleGattConnection {
      * `mtu - 3` bytes. 23 if the gateway is older than 0.2.0 and did not report it.
      */
     readonly mtu: number;
+    /** Who connected: "local" (the gateway's own controller) or the id of a remote radio. */
+    readonly radio: string;
     private readonly client;
     private readonly notifyHandlers;
     private readonly disconnectHandlers;
     private closed;
-    constructor(client: BleGatewayClient, id: string, address: string, characteristics: BleGattCharacteristic[], mtu?: number);
+    constructor(client: BleGatewayClient, id: string, address: string, characteristics: BleGattCharacteristic[], mtu?: number, radio?: string);
     isOpen(): boolean;
     /** Find a characteristic by UUID (short or long form). */
     findCharacteristic(uuid: string): BleGattCharacteristic | undefined;

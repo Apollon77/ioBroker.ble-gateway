@@ -25,26 +25,37 @@
 // says which radio a message is from. The same radio id from another client
 // replaces the old registration (the app reconnected) and gets a new token.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RadioRegistry = exports.MAX_RADIO_ITEMS = exports.RADIO_HEARTBEAT_MS = exports.LOCAL_RADIO = exports.RADIO_ADVERTISEMENTS = exports.RADIO_MESSAGE_TYPE = void 0;
+exports.RadioRegistry = exports.MAX_RADIO_ITEMS = exports.RADIO_HEARTBEAT_MS = exports.LOCAL_RADIO = exports.DEFAULT_RADIO_CONNECTIONS = exports.RADIO_DISCONNECTED = exports.RADIO_NOTIFY = exports.RADIO_RESULT = exports.RADIO_ADVERTISEMENTS = exports.RADIO_MESSAGE_TYPE = void 0;
 exports.instanceOf = instanceOf;
 exports.normalizeAddress = normalizeAddress;
 exports.decodeBase64 = decodeBase64;
 exports.parseRadioAdvertisements = parseRadioAdvertisements;
+exports.hashKey = hashKey;
 const node_crypto_1 = require("node:crypto");
 const ad_parser_1 = require("./ad-parser");
 /** Type of the `clientSubscribe` of a radio, and of the messages pushed to it. */
 exports.RADIO_MESSAGE_TYPE = 'radio';
 /** Advertisements of a radio (radio → gateway). */
 exports.RADIO_ADVERTISEMENTS = 'radio:advertisements';
+/** The answer of a radio to a GATT command (radio → gateway). */
+exports.RADIO_RESULT = 'radio:result';
+/** A notification or indication a radio received (radio → gateway). */
+exports.RADIO_NOTIFY = 'radio:notify';
+/** A GATT link of a radio dropped (radio → gateway). */
+exports.RADIO_DISCONNECTED = 'radio:disconnected';
+/** GATT connections a radio offers when it names none. */
+exports.DEFAULT_RADIO_CONNECTIONS = 4;
 /** The name of the gateway's own controller in `BlePacket.radio`. */
 exports.LOCAL_RADIO = 'local';
-/** How often a radio renews its registration; three missed ones drop it. */
+/** js-controller drops a radio that did not renew its registration for this long; it renews every third. */
 exports.RADIO_HEARTBEAT_MS = 60000;
 /** At most this many advertisements in one message. */
 exports.MAX_RADIO_ITEMS = 500;
 /** Extended advertisements can be up to 1650 bytes long. */
 const MAX_DATA_LENGTH = 1650;
 const RADIO_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** The key an app makes once and keeps: what a GATT approval is bound to. */
+const RADIO_KEY_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 /** Canonical base64: groups of four characters, padded. */
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -84,12 +95,19 @@ class RadioRegistry {
         const name = text(h.name, 64) || id;
         const device = text(h.device, 128);
         const app = text(h.app, 64);
+        const keyHash = typeof h.key === 'string' && RADIO_KEY_RE.test(h.key) ? hashKey(h.key) : '';
+        const gatt = h.gatt === true && !!keyHash;
+        const max = Number(h.maxConnections);
+        const maxConnections = Number.isInteger(max) && max > 0 ? Math.min(max, 16) : exports.DEFAULT_RADIO_CONNECTIONS;
         const existing = this.radios.get(id);
         if (existing && existing.clientId === clientId) {
             existing.lastSeen = now;
             existing.name = name;
             existing.device = device;
             existing.app = app;
+            existing.gatt = gatt;
+            existing.keyHash = keyHash;
+            existing.maxConnections = maxConnections;
             return { radio: existing, isNew: false };
         }
         const radio = {
@@ -103,9 +121,15 @@ class RadioRegistry {
             since: now,
             lastSeen: now,
             advertisements: 0,
+            gatt,
+            keyHash,
+            maxConnections,
         };
         this.radios.set(id, radio);
         return existing ? { radio, isNew: false, replaced: existing } : { radio, isNew: true };
+    }
+    get(id) {
+        return this.radios.get(id);
     }
     /** The radio a token was handed to. */
     byToken(token) {
@@ -153,6 +177,7 @@ class RadioRegistry {
             since: r.since,
             lastSeen: r.lastSeen,
             advertisements: r.advertisements,
+            gatt: r.gatt,
         }));
     }
 }
@@ -247,5 +272,13 @@ function parseItem(item) {
         adv.connectable = connectable;
     }
     return adv;
+}
+/**
+ * SHA-256 of a radio's key, hex.
+ *
+ * @param key the key as the app sent it
+ */
+function hashKey(key) {
+    return (0, node_crypto_1.createHash)('sha256').update(key, 'utf8').digest('hex');
 }
 //# sourceMappingURL=radios.js.map

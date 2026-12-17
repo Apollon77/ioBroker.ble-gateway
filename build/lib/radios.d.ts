@@ -3,9 +3,17 @@ import type { Advertisement } from './scanner';
 export declare const RADIO_MESSAGE_TYPE = "radio";
 /** Advertisements of a radio (radio → gateway). */
 export declare const RADIO_ADVERTISEMENTS = "radio:advertisements";
+/** The answer of a radio to a GATT command (radio → gateway). */
+export declare const RADIO_RESULT = "radio:result";
+/** A notification or indication a radio received (radio → gateway). */
+export declare const RADIO_NOTIFY = "radio:notify";
+/** A GATT link of a radio dropped (radio → gateway). */
+export declare const RADIO_DISCONNECTED = "radio:disconnected";
+/** GATT connections a radio offers when it names none. */
+export declare const DEFAULT_RADIO_CONNECTIONS = 4;
 /** The name of the gateway's own controller in `BlePacket.radio`. */
 export declare const LOCAL_RADIO = "local";
-/** How often a radio renews its registration; three missed ones drop it. */
+/** js-controller drops a radio that did not renew its registration for this long; it renews every third. */
 export declare const RADIO_HEARTBEAT_MS = 60000;
 /** At most this many advertisements in one message. */
 export declare const MAX_RADIO_ITEMS = 500;
@@ -19,6 +27,16 @@ export interface RadioHello {
     device?: string;
     /** App and version, e.g. "ioBroker.visu 3.2.0". */
     app?: string;
+    /**
+     * A secret the app made once and keeps (16 to 128 letters, digits, "_" or "-"). The gateway
+     * keeps its hash with the radio and withdraws the GATT approval when the same id comes with
+     * another key - the id alone is no secret. Without a key the radio cannot connect devices.
+     */
+    key?: string;
+    /** Whether the radio connects devices (the user allowed it in the app). */
+    gatt?: boolean;
+    /** How many GATT connections the radio holds at once (default 4). */
+    maxConnections?: number;
 }
 /** A registered radio. */
 export interface RemoteRadio {
@@ -36,6 +54,11 @@ export interface RemoteRadio {
     lastSeen: number;
     /** Advertisements received since the registration. */
     advertisements: number;
+    /** The radio offers GATT connections (it said so and sent a key). */
+    gatt: boolean;
+    /** SHA-256 of its key, hex; empty without one. */
+    keyHash: string;
+    maxConnections: number;
 }
 /** A radio as `getStatus` lists it - without its token. */
 export interface RadioInfo {
@@ -47,6 +70,7 @@ export interface RadioInfo {
     since: number;
     lastSeen: number;
     advertisements: number;
+    gatt: boolean;
 }
 export interface RadioRegistration {
     radio: RemoteRadio;
@@ -79,6 +103,7 @@ export declare class RadioRegistry {
      * @param now the current time
      */
     register(via: string, clientId: string, hello: unknown, now?: number): RadioRegistration | RadioError;
+    get(id: string): RemoteRadio | undefined;
     /** The radio a token was handed to. */
     byToken(token: unknown): RemoteRadio | undefined;
     /**
@@ -117,3 +142,9 @@ export declare function decodeBase64(value: unknown): Buffer | undefined;
  * @param payload the message as received
  */
 export declare function parseRadioAdvertisements(payload: unknown): ParsedRadioAdvertisements | RadioError;
+/**
+ * SHA-256 of a radio's key, hex.
+ *
+ * @param key the key as the app sent it
+ */
+export declare function hashKey(key: string): string;
