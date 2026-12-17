@@ -361,6 +361,73 @@ function parseItem(item: unknown): Advertisement | undefined {
     return adv;
 }
 
+/** A radio is a candidate for gattConnect if it heard the device this recently. */
+export const RADIO_HEARD_MS = 30000;
+
+/**
+ * How much louder (dB) a remote radio has to hear a device than the own
+ * controller before it connects it: a tablet is the less dependable link
+ * (Wi-Fi, sleep, app updates), so devices the host reaches stay on the host.
+ */
+export const RADIO_PREFERENCE_DB = 10;
+
+/** What a radio heard of a device: signal and time. */
+export interface HeardEntry {
+    rssi: number;
+    ts: number;
+}
+
+/** The choice for a gattConnect without `radio`. */
+export type RadioChoice =
+    /** Connect through this one ("local" or a radio id). */
+    | { radio: string }
+    /** Nobody that may connect heard it: the own controller looks for it itself, or a radio is awaited. */
+    | { radio: undefined; refusals: string[] };
+
+/**
+ * Which radio connects a device, from who heard it in the last {@link RADIO_HEARD_MS}:
+ * the own controller if it heard it, unless an allowed radio heard it at least
+ * {@link RADIO_PREFERENCE_DB} louder; a radio that heard it if the own
+ * controller did not (the loudest); else nobody yet.
+ *
+ * @param heard who heard the device, by radio ("local" for the own controller)
+ * @param now the current time
+ * @param hasLocal whether the gateway has a controller of its own
+ * @param refusal why a radio may not connect devices, undefined if it may
+ */
+export function chooseRadio(
+    heard: Map<string, HeardEntry> | undefined,
+    now: number,
+    hasLocal: boolean,
+    refusal: (radio: string) => string | undefined,
+): RadioChoice {
+    const limit = now - RADIO_HEARD_MS;
+    let local: HeardEntry | undefined;
+    let best: { radio: string; rssi: number } | undefined;
+    const refusals: string[] = [];
+    for (const [radio, entry] of heard || []) {
+        if (entry.ts < limit) {
+            continue;
+        }
+        if (radio === LOCAL_RADIO) {
+            if (hasLocal) {
+                local = entry;
+            }
+            continue;
+        }
+        const why = refusal(radio);
+        if (why) {
+            refusals.push(why);
+        } else if (!best || entry.rssi > best.rssi) {
+            best = { radio, rssi: entry.rssi };
+        }
+    }
+    if (local) {
+        return best && best.rssi >= local.rssi + RADIO_PREFERENCE_DB ? { radio: best.radio } : { radio: LOCAL_RADIO };
+    }
+    return best ? { radio: best.radio } : { radio: undefined, refusals };
+}
+
 /**
  * SHA-256 of a radio's key, hex.
  *

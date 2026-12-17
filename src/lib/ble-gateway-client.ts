@@ -121,7 +121,8 @@ export interface BleGattConnectOptions {
     mtu?: number;
     /**
      * Who connects (gateway 0.3.0): "local" for the gateway's own controller or the id of a
-     * remote radio. Without it the gateway takes the radio that heard the device best.
+     * remote radio. Without it the gateway keeps to its own controller where that hears the
+     * device, unless a radio hears it 10 dB louder, and takes a radio where it does not.
      */
     radio?: string;
 }

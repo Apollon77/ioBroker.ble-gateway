@@ -91,9 +91,12 @@ A radio can connect devices for the gateway too — the commands of the
   approval again, so a second device that takes over the id gets nothing.
 
 `gattConnect` picks who connects: `radio: "local"` or the id of a radio, or,
-without `radio`, the radio that heard the device best in the last 30 s (the own
-controller wins a tie), else the own controller; with neither it waits up to
-`discoverTimeoutMs` for an allowed radio to hear it. The answer names it in
+without `radio`, by what was heard in the last 30 s — the own controller if it
+heard the device, unless an allowed radio heard it at least 10 dB louder; else
+the radio that heard it loudest; else the own controller as before. A tablet is
+the less dependable link, so the devices the host reaches stay on the host.
+Without a controller of its own the gateway waits up to `discoverTimeoutMs` for
+an allowed radio to hear the device. The answer names it in
 `radio`; `getStatus` lists every connection with its `radio`. The radio's link
 works like the own one — the owner gets `gattNotify` and `gattDisconnected` the
 same way, and the gateway closes a radio's connections when the radio goes, when
@@ -297,7 +300,7 @@ service UUID as plain string, like before.
 * (@GermanBluefox) Remote radios: apps (ioBroker.visu for Android) register through the web adapter's socket and deliver the advertisements they receive; subscribers get them like those of the own controller, `blePacket.radio` names the radio
 * (@GermanBluefox) New Bluetooth adapter setting "None": the gateway uses only remote radios and needs no Bluetooth on the host
 * (@GermanBluefox) `getStatus` lists the remote radios; new states `info.radios` and `radios.<id>.connected`
-* (@GermanBluefox) GATT through remote radios: a radio that offers it and that the user allowed (`radios.<id>.allowGatt`) connects devices for the gateway; `gattConnect` takes the radio that heard the device best, or the one named in `radio`
+* (@GermanBluefox) GATT through remote radios: a radio that offers it and that the user allowed (`radios.<id>.allowGatt`) connects devices for the gateway; `gattConnect` keeps a device the own controller hears on it unless a radio hears it 10 dB louder, takes a radio where the own controller does not hear it, or the one named in `radio`
 
 ### 0.2.1 (2026-12-02)
 * (@GermanBluefox) The settings page is translated into all languages (the translation files held texts of another adapter)

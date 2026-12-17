@@ -89,8 +89,9 @@ export interface GattConnectPayload {
     mtu?: number;
     /**
      * Who connects: "local" (the gateway's own controller) or the id of a
-     * remote radio. Without it the gateway takes the radio that heard the
-     * device best in the last 30 s, else its own controller.
+     * remote radio. Without it the gateway keeps to its own controller where
+     * that heard the device in the last 30 s, unless a radio heard it at least
+     * 10 dB louder, and takes the loudest radio where it did not.
      */
     radio?: string;
 }

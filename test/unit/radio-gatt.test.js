@@ -1,7 +1,7 @@
 // GATT through remote radios: the requests to the app and what comes back.
 const { expect } = require('chai');
 const { RadioGatt, RADIO_CONNECTION_PREFIX } = require('../../build/lib/radio-gatt');
-const { RadioRegistry, hashKey } = require('../../build/lib/radios');
+const { RadioRegistry, hashKey, chooseRadio, RADIO_PREFERENCE_DB } = require('../../build/lib/radios');
 
 const KEY = 'k3y-of-the-tablet-0123456789';
 const HELLO = { id: 'a1b2c3d4e5f6', name: 'Tablet', key: KEY, gatt: true, maxConnections: 2 };
@@ -247,5 +247,44 @@ describe('RadioGatt', () => {
         await p;
         expect(t.gatt.size).to.equal(0);
         expect(t.gatt.hasOwner('matter.0')).to.equal(false);
+    });
+});
+
+describe('chooseRadio', () => {
+    const now = 1_000_000;
+    const heard = entries => new Map(Object.entries(entries).map(([r, rssi]) => [r, { rssi, ts: now - 1000 }]));
+    const allowed = () => undefined;
+
+    it('keeps a device the host hears on the host', () => {
+        expect(chooseRadio(heard({ local: -80, tab: -75 }), now, true, allowed)).to.deep.equal({ radio: 'local' });
+        expect(chooseRadio(heard({ local: -80, tab: -80 }), now, true, allowed)).to.deep.equal({ radio: 'local' });
+    });
+
+    it('takes a radio that hears it clearly louder', () => {
+        expect(RADIO_PREFERENCE_DB).to.equal(10);
+        expect(chooseRadio(heard({ local: -90, tab: -80 }), now, true, allowed)).to.deep.equal({ radio: 'tab' });
+        expect(chooseRadio(heard({ local: -90, tab: -81 }), now, true, allowed)).to.deep.equal({ radio: 'local' });
+        expect(chooseRadio(heard({ local: -95, a: -70, b: -60 }), now, true, allowed)).to.deep.equal({ radio: 'b' });
+    });
+
+    it('takes the loudest radio where the host did not hear it', () => {
+        expect(chooseRadio(heard({ a: -90, b: -60 }), now, true, allowed)).to.deep.equal({ radio: 'b' });
+        expect(chooseRadio(heard({ a: -90 }), now, false, allowed)).to.deep.equal({ radio: 'a' });
+    });
+
+    it('passes over radios that may not connect, and what was heard long ago', () => {
+        const refusal = r => (r === 'tab' ? 'Radio tab is not allowed' : undefined);
+        expect(chooseRadio(heard({ local: -95, tab: -40 }), now, true, refusal)).to.deep.equal({ radio: 'local' });
+        expect(chooseRadio(heard({ tab: -40 }), now, true, refusal)).to.deep.equal({
+            radio: undefined,
+            refusals: ['Radio tab is not allowed'],
+        });
+        const old = new Map([['tab', { rssi: -40, ts: now - 31000 }]]);
+        expect(chooseRadio(old, now, true, allowed)).to.deep.equal({ radio: undefined, refusals: [] });
+        expect(chooseRadio(undefined, now, true, allowed)).to.deep.equal({ radio: undefined, refusals: [] });
+    });
+
+    it('ignores what the own controller heard when there is none', () => {
+        expect(chooseRadio(heard({ local: -40, tab: -90 }), now, false, allowed)).to.deep.equal({ radio: 'tab' });
     });
 });

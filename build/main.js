@@ -21,8 +21,6 @@ const SCAN_SILENCE_MS = 60000;
 const POWER_LOSS_RESTART_MS = 15000;
 // The value of `hciDevice` for "no controller of its own, only remote radios".
 const NO_CONTROLLER = 'none';
-// A radio is a candidate for gattConnect if it heard the device this recently.
-const RADIO_HEARD_MS = 30000;
 // "ble-gateway.0.radios.<id>.allowGatt" → "<id>"
 function radioIdOf(stateId) {
     const parts = stateId.split('.');
@@ -289,7 +287,7 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             }
         }
         await this.subscribeStatesAsync('radios.*.allowGatt');
-        this.heardTimer = this.setInterval(() => this.pruneHeard(), RADIO_HEARD_MS);
+        this.heardTimer = this.setInterval(() => this.pruneHeard(), radios_1.RADIO_HEARD_MS);
         if (this.noController()) {
             this.log.info('ble-gateway ready — no Bluetooth controller of its own, only remote radios.');
             return;
@@ -973,7 +971,7 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
     }
     // Forget what the radios heard long ago (random addresses rotate).
     pruneHeard() {
-        const limit = Date.now() - RADIO_HEARD_MS;
+        const limit = Date.now() - radios_1.RADIO_HEARD_MS;
         for (const [address, radios] of this.heard) {
             for (const [radio, entry] of radios) {
                 if (entry.ts < limit) {
@@ -999,9 +997,10 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
         }
         return undefined;
     }
-    // Which radio connects a device: the one named, else the one that heard it
-    // best in the last 30 s (the own controller included), else the own
-    // controller as before - or, without one, the first radio to hear it.
+    // Which radio connects a device: the one named, else the own controller where
+    // it heard the device, unless a radio heard it clearly louder (chooseRadio),
+    // else a radio that heard it, else the own controller as before - or,
+    // without one, the first radio to hear it.
     async pickRadio(address, named, discoverMs) {
         const local = !this.noController();
         if (typeof named === 'string' && named) {
@@ -1017,33 +1016,11 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             }
             return named;
         }
-        const limit = Date.now() - RADIO_HEARD_MS;
-        const candidates = [];
-        const refused = [];
-        for (const [radio, entry] of this.heard.get(address) || []) {
-            if (entry.ts < limit) {
-                continue;
-            }
-            if (radio === radios_1.LOCAL_RADIO) {
-                if (local) {
-                    candidates.push({ radio, rssi: entry.rssi });
-                }
-            }
-            else {
-                const refusal = this.radioRefusal(radio);
-                if (refusal) {
-                    refused.push(refusal);
-                }
-                else {
-                    candidates.push({ radio, rssi: entry.rssi });
-                }
-            }
+        const choice = (0, radios_1.chooseRadio)(this.heard.get(address), Date.now(), local, r => this.radioRefusal(r));
+        if (!('refusals' in choice)) {
+            return choice.radio;
         }
-        if (candidates.length) {
-            // The strongest signal; the own controller on a tie.
-            candidates.sort((a, b) => b.rssi - a.rssi || (a.radio === radios_1.LOCAL_RADIO ? -1 : b.radio === radios_1.LOCAL_RADIO ? 1 : 0));
-            return candidates[0].radio;
-        }
+        const refused = choice.refusals;
         if (local) {
             return radios_1.LOCAL_RADIO;
         }

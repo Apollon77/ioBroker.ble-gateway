@@ -25,11 +25,12 @@
 // says which radio a message is from. The same radio id from another client
 // replaces the old registration (the app reconnected) and gets a new token.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RadioRegistry = exports.MAX_RADIO_ITEMS = exports.RADIO_HEARTBEAT_MS = exports.LOCAL_RADIO = exports.DEFAULT_RADIO_CONNECTIONS = exports.RADIO_DISCONNECTED = exports.RADIO_NOTIFY = exports.RADIO_RESULT = exports.RADIO_ADVERTISEMENTS = exports.RADIO_MESSAGE_TYPE = void 0;
+exports.RADIO_PREFERENCE_DB = exports.RADIO_HEARD_MS = exports.RadioRegistry = exports.MAX_RADIO_ITEMS = exports.RADIO_HEARTBEAT_MS = exports.LOCAL_RADIO = exports.DEFAULT_RADIO_CONNECTIONS = exports.RADIO_DISCONNECTED = exports.RADIO_NOTIFY = exports.RADIO_RESULT = exports.RADIO_ADVERTISEMENTS = exports.RADIO_MESSAGE_TYPE = void 0;
 exports.instanceOf = instanceOf;
 exports.normalizeAddress = normalizeAddress;
 exports.decodeBase64 = decodeBase64;
 exports.parseRadioAdvertisements = parseRadioAdvertisements;
+exports.chooseRadio = chooseRadio;
 exports.hashKey = hashKey;
 const node_crypto_1 = require("node:crypto");
 const ad_parser_1 = require("./ad-parser");
@@ -272,6 +273,53 @@ function parseItem(item) {
         adv.connectable = connectable;
     }
     return adv;
+}
+/** A radio is a candidate for gattConnect if it heard the device this recently. */
+exports.RADIO_HEARD_MS = 30000;
+/**
+ * How much louder (dB) a remote radio has to hear a device than the own
+ * controller before it connects it: a tablet is the less dependable link
+ * (Wi-Fi, sleep, app updates), so devices the host reaches stay on the host.
+ */
+exports.RADIO_PREFERENCE_DB = 10;
+/**
+ * Which radio connects a device, from who heard it in the last {@link RADIO_HEARD_MS}:
+ * the own controller if it heard it, unless an allowed radio heard it at least
+ * {@link RADIO_PREFERENCE_DB} louder; a radio that heard it if the own
+ * controller did not (the loudest); else nobody yet.
+ *
+ * @param heard who heard the device, by radio ("local" for the own controller)
+ * @param now the current time
+ * @param hasLocal whether the gateway has a controller of its own
+ * @param refusal why a radio may not connect devices, undefined if it may
+ */
+function chooseRadio(heard, now, hasLocal, refusal) {
+    const limit = now - exports.RADIO_HEARD_MS;
+    let local;
+    let best;
+    const refusals = [];
+    for (const [radio, entry] of heard || []) {
+        if (entry.ts < limit) {
+            continue;
+        }
+        if (radio === exports.LOCAL_RADIO) {
+            if (hasLocal) {
+                local = entry;
+            }
+            continue;
+        }
+        const why = refusal(radio);
+        if (why) {
+            refusals.push(why);
+        }
+        else if (!best || entry.rssi > best.rssi) {
+            best = { radio, rssi: entry.rssi };
+        }
+    }
+    if (local) {
+        return best && best.rssi >= local.rssi + exports.RADIO_PREFERENCE_DB ? { radio: best.radio } : { radio: exports.LOCAL_RADIO };
+    }
+    return best ? { radio: best.radio } : { radio: undefined, refusals };
 }
 /**
  * SHA-256 of a radio's key, hex.
