@@ -5,21 +5,25 @@
 // login of its own: the web adapter has already checked the user.
 //
 //   register        app → socket `clientSubscribe('ble-gateway.0', 'radio', hello)`
-//                   → message `clientSubscribe { type: 'radio', sid, data: hello }` from web.N
+//                   → js-controller → the adapter's `uiClientSubscribe({ clientId, message })`
 //                   ← { accepted: true, heartbeat, token, radioId }
+//   renew           the same call every third of the heartbeat. js-controller answers it
+//                   itself, with no result (the socket hands the client the bare string
+//                   "clientSubscribe"), and only restarts its heartbeat timer: the token
+//                   comes with the first registration and nothing else
 //   advertisements  app → sendTo('ble-gateway.0', 'radio:advertisements', { token, items })
 //                   ← { ok: true, accepted, rejected } or { error, code }
-//   gateway → app   sendTo('web.N', 'im', { m: 'radio', s: sid, d: { op, … } })
-//                   which the web adapter hands only to a socket that subscribed to exactly
-//                   this instance and type
-//   end             'clientUnsubscribe' { type, sid, reason } from web.N when the socket
-//                   closes, 'clientSubscribeError' when a push found nobody subscribed, or
-//                   three heartbeats without a message
+//   gateway → app   `sendToUI({ clientId, data: { op, … } })`, which the web adapter hands
+//                   as `im('radio', 'system.adapter.ble-gateway.0', data)` only to the socket
+//                   that subscribed to exactly this instance and type
+//   end             `uiClientUnsubscribe({ clientId, reason })`: the socket closed
+//                   ("disconnect"), the app unsubscribed ("client"), a push found nobody
+//                   ("clientSubscribeError") or a heartbeat passed without a renewal
+//                   ("timeout")
 //
 // Every app arrives as `web.N`, so the token handed out with the registration
-// says which radio a message is from. A registration renewed from the same
-// socket keeps its token; the same radio id from another socket replaces the
-// old registration (the app reconnected) and gets a new one.
+// says which radio a message is from. The same radio id from another client
+// replaces the old registration (the app reconnected) and gets a new token.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RadioRegistry = exports.MAX_RADIO_ITEMS = exports.RADIO_HEARTBEAT_MS = exports.LOCAL_RADIO = exports.RADIO_ADVERTISEMENTS = exports.RADIO_MESSAGE_TYPE = void 0;
 exports.instanceOf = instanceOf;
@@ -61,11 +65,11 @@ class RadioRegistry {
      * Registers a radio, or renews its registration.
      *
      * @param via the web adapter instance, e.g. "web.0"
-     * @param sid the socket id at that instance
+     * @param clientId js-controller's id of the subscription
      * @param hello what the app sent with `clientSubscribe`
      * @param now the current time
      */
-    register(via, sid, hello, now = Date.now()) {
+    register(via, clientId, hello, now = Date.now()) {
         const h = (hello && typeof hello === 'object' ? hello : {});
         const id = typeof h.id === 'string' ? h.id.trim() : '';
         if (!RADIO_ID_RE.test(id) || id === exports.LOCAL_RADIO) {
@@ -74,14 +78,14 @@ class RadioRegistry {
                 code: 'INVALID_PAYLOAD',
             };
         }
-        if (!via || !sid) {
+        if (!via || !clientId) {
             return { error: 'Registration without socket', code: 'INVALID_PAYLOAD' };
         }
         const name = text(h.name, 64) || id;
         const device = text(h.device, 128);
         const app = text(h.app, 64);
         const existing = this.radios.get(id);
-        if (existing && existing.via === via && existing.sid === sid) {
+        if (existing && existing.clientId === clientId) {
             existing.lastSeen = now;
             existing.name = name;
             existing.device = device;
@@ -94,7 +98,7 @@ class RadioRegistry {
             device,
             app,
             via,
-            sid,
+            clientId,
             token: (0, node_crypto_1.randomBytes)(16).toString('hex'),
             since: now,
             lastSeen: now,
@@ -116,36 +120,19 @@ class RadioRegistry {
         return undefined;
     }
     /**
-     * Removes the radios of a socket that went away.
+     * Removes the radio of a subscription that ended. A radio that registered
+     * again through another client since is not touched.
      *
-     * @param via the web adapter instance
-     * @param sid the socket id
+     * @param clientId js-controller's id of the subscription
      */
-    removeSocket(via, sid) {
-        const removed = [];
+    removeClient(clientId) {
         for (const [id, radio] of this.radios) {
-            if (radio.via === via && radio.sid === sid) {
+            if (radio.clientId === clientId) {
                 this.radios.delete(id);
-                removed.push(radio);
+                return radio;
             }
         }
-        return removed;
-    }
-    /**
-     * Removes the radios that were silent for `timeoutMs`.
-     *
-     * @param now the current time
-     * @param timeoutMs how long a radio may be silent
-     */
-    sweep(now = Date.now(), timeoutMs = 3 * exports.RADIO_HEARTBEAT_MS) {
-        const removed = [];
-        for (const [id, radio] of this.radios) {
-            if (now - radio.lastSeen >= timeoutMs) {
-                this.radios.delete(id);
-                removed.push(radio);
-            }
-        }
-        return removed;
+        return undefined;
     }
     /** Removes all radios (the gateway stops). */
     clear() {

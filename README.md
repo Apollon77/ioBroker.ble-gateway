@@ -51,11 +51,12 @@ controller). The app talks to the gateway through the socket of the web adapter
 it is logged in to — no port, login or certificate of its own:
 
 ```
-  app ── clientSubscribe('ble-gateway.0', 'radio', hello) ──▶ web.0 ──▶ ble-gateway.0
+  app ── clientSubscribe('ble-gateway.0', 'radio', hello) ──▶ web.0 ──▶ js-controller ──▶ uiClientSubscribe
       ◀─ { accepted: true, heartbeat: 60000, token, radioId } ───────────
+  app ── the same clientSubscribe every heartbeat / 3 ──▶ (answered by js-controller: "clientSubscribe")
   app ── sendTo('ble-gateway.0', 'radio:advertisements', { token, items }) ──▶
       ◀─ { ok: true, accepted, rejected } | { error, code: 'UNREGISTERED' | 'INVALID_PAYLOAD' }
-  ble-gateway.0 ── sendTo('web.0', 'im', { m: 'radio', s: sid, d: { op: 'bye', … } }) ──▶ app
+  ble-gateway.0 ── sendToUI({ clientId, data: { op: 'bye', … } }) ──▶ app (socket event im)
 ```
 
 - `hello` is `{ id, name?, device?, app? }`; `id` is the radio's stable id
@@ -64,10 +65,15 @@ it is logged in to — no port, login or certificate of its own:
 - An item is `{ address, rssi, addressType?, connectable?, data }`, `data` the
   raw AD structures in base64 (advertisement and scan response concatenated) —
   the item of ioBroker.ble's `gateway:advertisements`. At most 500 per message.
-- The app renews its registration every `heartbeat / 3`; a radio without a
-  message for three heartbeats is dropped, and so is one whose socket closes
-  (the web adapter sends `clientUnsubscribe`). `UNREGISTERED` means: register
-  again (the gateway was restarted).
+- js-controller handles the subscription for the adapter: the first
+  `clientSubscribe` of a socket reaches the gateway, which answers with the
+  token; the renewals every `heartbeat / 3` are answered by js-controller
+  itself, without a result (the socket hands the app the bare string
+  `"clientSubscribe"`), and only restart its heartbeat timer — the token stays
+  good. A radio goes when its socket closes, when it unsubscribes, and when a
+  heartbeat passes without a renewal. `UNREGISTERED` means: register again
+  (the gateway was restarted); a socket that gets the bare string to its first
+  registration unsubscribes and subscribes again.
 - `radios.<id>.connected` shows each radio, `info.radios` how many are
   connected. With **None**, `info.connection` is true while at least one is.
 - GATT through a remote radio is not there yet.

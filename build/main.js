@@ -20,8 +20,6 @@ const SCAN_SILENCE_MS = 60000;
 const POWER_LOSS_RESTART_MS = 15000;
 // The value of `hciDevice` for "no controller of its own, only remote radios".
 const NO_CONTROLLER = 'none';
-// How often silent radios are looked for.
-const RADIO_SWEEP_MS = 30000;
 const GATT_COMMANDS = new Set([
     'gattConnect',
     'gattSubscribe',
@@ -201,7 +199,6 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
     diag = null;
     // Apps that scan for us (see lib/radios.ts).
     radios = new radios_1.RadioRegistry();
-    radioTimer;
     // GATT connections on behalf of other instances.
     gatt;
     // Last noble peripheral object and time seen, per lowercased MAC (for gattConnect).
@@ -218,6 +215,9 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             message: obj => this.onAdapterMessage(obj),
             stateChange: (id, state) => this.onStateChange(id, state),
             ready: () => this.onReady(),
+            // Remote radios: js-controller handles `clientSubscribe` and its renewals itself.
+            uiClientSubscribe: info => this.onRadioSubscribe(info),
+            uiClientUnsubscribe: info => this.onRadioUnsubscribe(info),
         });
         this.gatt = new gatt_proxy_1.GattProxy({
             // this.log is only set once the adapter has connected — resolve it per call.
@@ -250,7 +250,6 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
         for (const id of Object.keys(radioStates || {})) {
             await this.setForeignStateAsync(id, false, true).catch(() => undefined);
         }
-        this.radioTimer = this.setInterval(() => this.sweepRadios(), RADIO_SWEEP_MS);
         if (this.noController()) {
             this.log.info('ble-gateway ready — no Bluetooth controller of its own, only remote radios.');
             return;
@@ -278,10 +277,6 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
         if (this.powerLossTimer) {
             this.clearTimeout(this.powerLossTimer);
             this.powerLossTimer = undefined;
-        }
-        if (this.radioTimer) {
-            this.clearInterval(this.radioTimer);
-            this.radioTimer = undefined;
         }
         // Tell the apps at once rather than letting them find out from `alive`.
         for (const radio of this.radios.clear()) {
@@ -731,13 +726,6 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             case 'unsubscribe':
                 await this.handleUnsubscribe(obj);
                 break;
-            case 'clientSubscribe':
-                await this.handleRadioRegister(obj);
-                break;
-            case 'clientUnsubscribe':
-            case 'clientSubscribeError':
-                await this.handleRadioGone(obj);
-                break;
             case radios_1.RADIO_ADVERTISEMENTS:
                 this.handleRadioAdvertisements(obj);
                 break;
@@ -780,25 +768,20 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
         }
     }
     // ---- remote radios ----------------------------------------------------
-    // `clientSubscribe` of an app through the web adapter's socket: a radio
-    // registers, or renews its registration (see lib/radios.ts).
-    async handleRadioRegister(obj) {
-        const reply = (payload) => {
-            if (obj.callback) {
-                this.sendTo(obj.from, obj.command, payload, obj.callback);
-            }
-        };
-        const msg = (obj.message || {});
+    // `clientSubscribe` of an app through the web adapter's socket, handed on by
+    // js-controller: a radio registers. Renewals do not get here - js-controller
+    // answers them itself and restarts its heartbeat timer (see lib/radios.ts).
+    async onRadioSubscribe(info) {
+        const { clientId, message } = info;
+        const msg = (message.message || {});
         if (msg.type !== radios_1.RADIO_MESSAGE_TYPE) {
-            reply({ accepted: false, error: `Unknown message type "${String(msg.type)}"` });
-            return;
+            return { accepted: false, error: `Unknown message type "${String(msg.type)}"` };
         }
-        const via = (0, radios_1.instanceOf)(obj.from);
-        const result = this.radios.register(via, String(msg.sid || ''), msg.data);
+        const via = (0, radios_1.instanceOf)(message.from);
+        const result = this.radios.register(via, clientId, msg.data);
         if ('error' in result) {
             this.log.warn(`Registration of a remote radio through ${via} refused: ${result.error}`);
-            reply({ accepted: false, error: result.error });
-            return;
+            return { accepted: false, error: result.error };
         }
         const { radio, isNew, replaced } = result;
         if (isNew || replaced) {
@@ -807,18 +790,21 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             await this.radioObjects(radio, true);
             await this.updateRadioStates();
         }
-        reply({ accepted: true, heartbeat: radios_1.RADIO_HEARTBEAT_MS, token: radio.token, radioId: radio.id });
+        const answer = {
+            accepted: true,
+            heartbeat: radios_1.RADIO_HEARTBEAT_MS,
+            token: radio.token,
+            radioId: radio.id,
+        };
+        return answer;
     }
-    // The socket of a radio closed (`clientUnsubscribe`), or a push to it found
-    // nobody subscribed (`clientSubscribeError`). Neither is answered.
-    async handleRadioGone(obj) {
-        const msg = (obj.message || {});
-        const types = Array.isArray(msg.type) ? msg.type : [msg.type];
-        if (!types.includes(radios_1.RADIO_MESSAGE_TYPE) || !msg.sid) {
-            return;
+    // The subscription of a radio ended: its socket closed, the app unsubscribed,
+    // a push found nobody subscribed, or the heartbeat passed without a renewal.
+    async onRadioUnsubscribe(info) {
+        const radio = this.radios.removeClient(info.clientId);
+        if (radio) {
+            await this.radiosGone([radio], info.reason);
         }
-        const removed = this.radios.removeSocket((0, radios_1.instanceOf)(obj.from), String(msg.sid));
-        await this.radiosGone(removed, msg.reason || obj.command);
     }
     handleRadioAdvertisements(obj) {
         const reply = (payload) => {
@@ -843,12 +829,6 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             this.dispatch(adv, radio.id);
         }
         reply({ ok: true, accepted: parsed.advertisements.length, rejected: parsed.rejected });
-    }
-    sweepRadios() {
-        const removed = this.radios.sweep();
-        if (removed.length) {
-            void this.radiosGone(removed, 'no message for three heartbeats');
-        }
     }
     async radiosGone(removed, reason) {
         for (const radio of removed) {
@@ -902,7 +882,7 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
     }
     // A message to the app of a radio, through its web adapter's socket.
     pushToRadio(radio, d) {
-        this.sendTo(radio.via, 'im', { m: radios_1.RADIO_MESSAGE_TYPE, s: radio.sid, d });
+        this.sendToUI({ clientId: radio.clientId, data: d }).catch(e => this.log.debug(`Message to radio ${radio.id}: ${e.message}`));
     }
     // ---- GATT proxy -------------------------------------------------------
     async handleGatt(obj) {

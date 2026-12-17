@@ -8,7 +8,6 @@ const {
     decodeBase64,
     instanceOf,
     MAX_RADIO_ITEMS,
-    RADIO_HEARTBEAT_MS,
 } = require('../../build/lib/radios');
 
 function ad(type, data) {
@@ -61,7 +60,7 @@ describe('RadioRegistry', () => {
 
     it('registers a radio and hands out a token', () => {
         const reg = new RadioRegistry();
-        const r = reg.register('web.0', 'sid1', HELLO, 1000);
+        const r = reg.register('web.0', 's1-system.adapter.web.0-radio', HELLO, 1000);
         expect(r.isNew).to.equal(true);
         expect(r.radio.name).to.equal('Tablet Küche');
         expect(r.radio.token).to.match(/^[0-9a-f]{32}$/);
@@ -69,10 +68,10 @@ describe('RadioRegistry', () => {
         expect(reg.size).to.equal(1);
     });
 
-    it('keeps the token when the same socket renews', () => {
+    it('keeps the token when the same client registers again', () => {
         const reg = new RadioRegistry();
-        const first = reg.register('web.0', 'sid1', HELLO, 1000);
-        const again = reg.register('web.0', 'sid1', { ...HELLO, name: 'Flur' }, 5000);
+        const first = reg.register('web.0', 's1-system.adapter.web.0-radio', HELLO, 1000);
+        const again = reg.register('web.0', 's1-system.adapter.web.0-radio', { ...HELLO, name: 'Flur' }, 5000);
         expect(again.isNew).to.equal(false);
         expect(again.replaced).to.equal(undefined);
         expect(again.radio.token).to.equal(first.radio.token);
@@ -80,10 +79,10 @@ describe('RadioRegistry', () => {
         expect(again.radio.name).to.equal('Flur');
     });
 
-    it('replaces the registration of another socket with a new token', () => {
+    it('replaces the registration of another client with a new token', () => {
         const reg = new RadioRegistry();
-        const first = reg.register('web.0', 'sid1', HELLO, 1000);
-        const second = reg.register('web.0', 'sid2', HELLO, 2000);
+        const first = reg.register('web.0', 's1-system.adapter.web.0-radio', HELLO, 1000);
+        const second = reg.register('web.0', 's2-system.adapter.web.0-radio', HELLO, 2000);
         expect(second.isNew).to.equal(false);
         expect(second.replaced).to.equal(first.radio);
         expect(second.radio.token).to.not.equal(first.radio.token);
@@ -93,44 +92,43 @@ describe('RadioRegistry', () => {
 
     it('refuses an invalid id and "local"', () => {
         const reg = new RadioRegistry();
-        expect(reg.register('web.0', 'sid1', { id: 'a b' })).to.have.property('error');
-        expect(reg.register('web.0', 'sid1', { id: 'local' })).to.have.property('error');
-        expect(reg.register('web.0', 'sid1', null)).to.have.property('error');
+        expect(reg.register('web.0', 's1-system.adapter.web.0-radio', { id: 'a b' })).to.have.property('error');
+        expect(reg.register('web.0', 's1-system.adapter.web.0-radio', { id: 'local' })).to.have.property('error');
+        expect(reg.register('web.0', 's1-system.adapter.web.0-radio', null)).to.have.property('error');
         expect(reg.register('web.0', '', HELLO)).to.have.property('error');
         expect(reg.size).to.equal(0);
     });
 
     it('falls back to the id as the name', () => {
         const reg = new RadioRegistry();
-        expect(reg.register('web.0', 'sid1', { id: 'x1' }).radio.name).to.equal('x1');
+        expect(reg.register('web.0', 's1-system.adapter.web.0-radio', { id: 'x1' }).radio.name).to.equal('x1');
     });
 
-    it('removes the radios of a closed socket', () => {
+    it('removes the radio of an ended subscription', () => {
         const reg = new RadioRegistry();
-        reg.register('web.0', 'sid1', HELLO);
-        reg.register('web.0', 'sid2', { id: 'other' });
-        expect(reg.removeSocket('web.1', 'sid1')).to.have.length(0);
-        const removed = reg.removeSocket('web.0', 'sid1');
-        expect(removed.map(r => r.id)).to.deep.equal(['a1b2c3d4e5f6']);
+        reg.register('web.0', 's1-system.adapter.web.0-radio', HELLO);
+        reg.register('web.0', 's2-system.adapter.web.0-radio', { id: 'other' });
+        expect(reg.removeClient('s9-system.adapter.web.0-radio')).to.equal(undefined);
+        expect(reg.removeClient('s1-system.adapter.web.0-radio').id).to.equal('a1b2c3d4e5f6');
         expect(reg.list().map(r => r.id)).to.deep.equal(['other']);
     });
 
-    it('drops radios silent for three heartbeats', () => {
+    it('keeps a radio that registered again through another client', () => {
         const reg = new RadioRegistry();
-        reg.register('web.0', 'sid1', HELLO, 0);
-        reg.register('web.0', 'sid2', { id: 'fresh' }, 2 * RADIO_HEARTBEAT_MS);
-        const removed = reg.sweep(3 * RADIO_HEARTBEAT_MS);
-        expect(removed.map(r => r.id)).to.deep.equal(['a1b2c3d4e5f6']);
-        expect(reg.list().map(r => r.id)).to.deep.equal(['fresh']);
+        reg.register('web.0', 's1-system.adapter.web.0-radio', HELLO);
+        const second = reg.register('web.0', 's2-system.adapter.web.0-radio', HELLO);
+        // the old subscription ends later (its socket closes, its heartbeat runs out)
+        expect(reg.removeClient('s1-system.adapter.web.0-radio')).to.equal(undefined);
+        expect(reg.byToken(second.radio.token)).to.equal(second.radio);
     });
 
     it('lists radios without their tokens', () => {
         const reg = new RadioRegistry();
-        reg.register('web.0', 'sid1', HELLO, 1000);
+        reg.register('web.0', 's1-system.adapter.web.0-radio', HELLO, 1000);
         const info = reg.info();
         expect(info).to.have.length(1);
         expect(info[0]).to.not.have.property('token');
-        expect(info[0]).to.not.have.property('sid');
+        expect(info[0]).to.not.have.property('clientId');
         expect(info[0].via).to.equal('web.0');
     });
 });

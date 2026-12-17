@@ -28,11 +28,11 @@ export interface RemoteRadio {
     app: string;
     /** The web adapter instance its socket belongs to, e.g. "web.0". */
     via: string;
-    /** The socket id at that instance. */
-    sid: string;
+    /** js-controller's id of the subscription (socket, web instance and type). */
+    clientId: string;
     token: string;
     since: number;
-    /** Last registration or message. */
+    /** Registration or last advertisements. */
     lastSeen: number;
     /** Advertisements received since the registration. */
     advertisements: number;
@@ -74,27 +74,20 @@ export declare class RadioRegistry {
      * Registers a radio, or renews its registration.
      *
      * @param via the web adapter instance, e.g. "web.0"
-     * @param sid the socket id at that instance
+     * @param clientId js-controller's id of the subscription
      * @param hello what the app sent with `clientSubscribe`
      * @param now the current time
      */
-    register(via: string, sid: string, hello: unknown, now?: number): RadioRegistration | RadioError;
+    register(via: string, clientId: string, hello: unknown, now?: number): RadioRegistration | RadioError;
     /** The radio a token was handed to. */
     byToken(token: unknown): RemoteRadio | undefined;
     /**
-     * Removes the radios of a socket that went away.
+     * Removes the radio of a subscription that ended. A radio that registered
+     * again through another client since is not touched.
      *
-     * @param via the web adapter instance
-     * @param sid the socket id
+     * @param clientId js-controller's id of the subscription
      */
-    removeSocket(via: string, sid: string): RemoteRadio[];
-    /**
-     * Removes the radios that were silent for `timeoutMs`.
-     *
-     * @param now the current time
-     * @param timeoutMs how long a radio may be silent
-     */
-    sweep(now?: number, timeoutMs?: number): RemoteRadio[];
+    removeClient(clientId: string): RemoteRadio | undefined;
     /** Removes all radios (the gateway stops). */
     clear(): RemoteRadio[];
     list(): RemoteRadio[];
