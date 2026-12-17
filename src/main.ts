@@ -26,6 +26,9 @@ import { bluetoothControllerUsers, claimBluetoothController, usedBySuffix } from
 import {
     instanceOf,
     LOCAL_RADIO,
+    RADIO_HEARD_MS,
+    chooseRadio,
+    type HeardEntry,
     parseRadioAdvertisements,
     RADIO_ADVERTISEMENTS,
     RADIO_DISCONNECTED,
@@ -65,8 +68,6 @@ type UserInterfaceUnsubscribeInfo = Parameters<NonNullable<AdapterOptions['uiCli
 
 // The value of `hciDevice` for "no controller of its own, only remote radios".
 const NO_CONTROLLER = 'none';
-// A radio is a candidate for gattConnect if it heard the device this recently.
-const RADIO_HEARD_MS = 30000;
 
 // "ble-gateway.0.radios.<id>.allowGatt" → "<id>"
 function radioIdOf(stateId: string): string {
@@ -265,7 +266,7 @@ class BleGatewayAdapter extends Adapter {
     // GATT connections through those apps (see lib/radio-gatt.ts).
     private readonly radioGatt: RadioGatt;
     // Which radio heard which device last, and how well: per lowercased MAC, per radio.
-    private readonly heard = new Map<string, Map<string, { rssi: number; ts: number }>>();
+    private readonly heard = new Map<string, Map<string, HeardEntry>>();
     // gattConnect calls waiting for a radio to hear a device (no controller of its own).
     private readonly radioWaiters = new Map<string, Set<(radio: string) => void>>();
     // Radios the user allowed to connect devices (`radios.<id>.allowGatt`).
@@ -1127,9 +1128,10 @@ class BleGatewayAdapter extends Adapter {
         return undefined;
     }
 
-    // Which radio connects a device: the one named, else the one that heard it
-    // best in the last 30 s (the own controller included), else the own
-    // controller as before - or, without one, the first radio to hear it.
+    // Which radio connects a device: the one named, else the own controller where
+    // it heard the device, unless a radio heard it clearly louder (chooseRadio),
+    // else a radio that heard it, else the own controller as before - or,
+    // without one, the first radio to hear it.
     private async pickRadio(address: string, named: unknown, discoverMs: number): Promise<string> {
         const local = !this.noController();
         if (typeof named === 'string' && named) {
@@ -1145,33 +1147,11 @@ class BleGatewayAdapter extends Adapter {
             }
             return named;
         }
-        const limit = Date.now() - RADIO_HEARD_MS;
-        const candidates: { radio: string; rssi: number }[] = [];
-        const refused: string[] = [];
-        for (const [radio, entry] of this.heard.get(address) || []) {
-            if (entry.ts < limit) {
-                continue;
-            }
-            if (radio === LOCAL_RADIO) {
-                if (local) {
-                    candidates.push({ radio, rssi: entry.rssi });
-                }
-            } else {
-                const refusal = this.radioRefusal(radio);
-                if (refusal) {
-                    refused.push(refusal);
-                } else {
-                    candidates.push({ radio, rssi: entry.rssi });
-                }
-            }
+        const choice = chooseRadio(this.heard.get(address), Date.now(), local, r => this.radioRefusal(r));
+        if (!('refusals' in choice)) {
+            return choice.radio;
         }
-        if (candidates.length) {
-            // The strongest signal; the own controller on a tie.
-            candidates.sort(
-                (a, b) => b.rssi - a.rssi || (a.radio === LOCAL_RADIO ? -1 : b.radio === LOCAL_RADIO ? 1 : 0),
-            );
-            return candidates[0].radio;
-        }
+        const refused = choice.refusals;
         if (local) {
             return LOCAL_RADIO;
         }
