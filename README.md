@@ -296,7 +296,7 @@ service UUID as plain string, like before.
    Placeholder for the next version (at the beginning of the line):
    ### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 0.3.0 (2026-12-17)
 * (@GermanBluefox) Remote radios: apps (ioBroker.visu for Android) register through the web adapter's socket and deliver the advertisements they receive; subscribers get them like those of the own controller, `blePacket.radio` names the radio
 * (@GermanBluefox) New Bluetooth adapter setting "None": the gateway uses only remote radios and needs no Bluetooth on the host
 * (@GermanBluefox) `getStatus` lists the remote radios; new states `info.radios` and `radios.<id>.connected`
@@ -319,17 +319,6 @@ service UUID as plain string, like before.
 
 ### 0.1.2 (2026-11-23)
 * (@GermanBluefox) Updated packages
-
-### 0.1.1 (2026-11-23)
-* (@GermanBluefox) Corrected the translations of the 0.1.0 release notes; releases are published to npm with trusted publishing now.
-
-### 0.1.0 (2026-11-23)
-* (@GermanBluefox) Initial version — passive advertisement gateway with message-based subscribe/unsubscribe.
-* (@GermanBluefox) GATT proxy: other adapters can connect, read, write and receive notifications through the gateway.
-* (@GermanBluefox) Fixed: the configured controller MAC was sometimes not found (HCI sockets were closed twice), and concurrent subscribers could start the scan twice.
-* (@GermanBluefox) The gateway recovers by itself when the controller drops off or the scan stops delivering advertisements.
-* (@GermanBluefox) Packets carry the `connectable` flag, and the `serviceUuids` filter also matches service data UUIDs (needed by the ble adapter).
-* (GermanBluefox) Replaced the telegram project context in the Copilot instructions and fixed the duplicate-issue check of the Copilot template workflow (#51)
 
 Older changes are in [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 
