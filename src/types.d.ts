@@ -94,6 +94,11 @@ export interface GattConnectPayload {
      * 10 dB louder, and takes the loudest radio where it did not.
      */
     radio?: string;
+    /**
+     * The connection needs `gattWriteAndSubscribe`: remote radios whose app
+     * does not offer it are passed over (refused if named in `radio`).
+     */
+    writeAndSubscribe?: boolean;
 }
 
 export interface GattCharacteristicInfo {
@@ -153,6 +158,19 @@ export interface GattWritePayload extends GattCharPayload {
     data: string;
     /** Write command (no response) instead of write request. */
     withoutResponse?: boolean;
+}
+
+/**
+ * Payload of `gattWriteAndSubscribe`: write to `characteristic`, wait for the
+ * write response, then enable notifications or indications on
+ * `subscribeCharacteristic` - as one operation next to the radio, with no way
+ * over the message bus in between. Handshakes such as Matter's BTP need that.
+ */
+export interface GattWriteAndSubscribePayload extends GattWritePayload {
+    /** Characteristic to subscribe to, short or long form. */
+    subscribeCharacteristic: string;
+    /** Its service - only needed when the UUID exists in several services. */
+    subscribeService?: string;
 }
 
 /** Payload of `gattDisconnect`. */

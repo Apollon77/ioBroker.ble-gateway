@@ -46,6 +46,8 @@ export interface BleGattConnectOptions {
      * device, unless a radio hears it 10 dB louder, and takes a radio where it does not.
      */
     radio?: string;
+    /** The connection needs `writeAndSubscribe()`: radios whose app does not offer it are passed over (gateway 0.4.0). */
+    writeAndSubscribe?: boolean;
 }
 export interface BleGattSubscribeOptions {
     /** Service UUID — only needed when the characteristic UUID exists in several services. */
@@ -102,6 +104,18 @@ export declare class BleGattConnection {
     unsubscribe(characteristic: string, service?: string): Promise<void>;
     /** Write a value. `withoutResponse` = write command instead of write request. */
     write(characteristic: string, data: Buffer, withoutResponse?: boolean, service?: string): Promise<void>;
+    /**
+     * Write a value (write request) and, as soon as the device confirmed it, enable
+     * notifications of another characteristic - in one step on the gateway, with no way
+     * over the message bus in between (gateway 0.4.0). For handshakes whose answer comes
+     * as a notification, such as Matter's BTP. `onData` is in place before anything is
+     * sent, so it can be called before this resolves.
+     */
+    writeAndSubscribe(characteristic: string, data: Buffer, subscribeCharacteristic: string, onData: (data: Buffer) => void, options?: {
+        service?: string;
+        subscribeService?: string;
+        withoutResponse?: boolean;
+    }): Promise<void>;
     read(characteristic: string, service?: string): Promise<Buffer>;
     /** UUIDs of the descriptors of a characteristic (gateway ≥ 0.2.0). */
     descriptors(characteristic: string, service?: string): Promise<string[]>;
@@ -140,6 +154,11 @@ export declare class BleGatewayClient {
     constructor(adapter: AdapterLike, gatewayInstance?: string, onConnectionChange?: (connected: boolean) => void);
     /** True while the gateway instance is running (its `alive` state is true). */
     isGatewayAlive(): boolean;
+    /**
+     * Watch the gateway without subscribing to anything (`handleStateChange()` keeps
+     * `isGatewayAlive()` up to date from then on). Resolves with whether it is running.
+     */
+    watch(): Promise<boolean>;
     /**
      * Register (or replace) a subscription and start receiving packets.
      * If the gateway is not running, the subscription is sent as soon as it starts.

@@ -37,6 +37,8 @@ export interface RadioHello {
     gatt?: boolean;
     /** How many GATT connections the radio holds at once (default 4). */
     maxConnections?: number;
+    /** The app knows the operation `writeAndSubscribe` (see radio-gatt.ts); Matter devices need it. */
+    writeAndSubscribe?: boolean;
 }
 /** A registered radio. */
 export interface RemoteRadio {
@@ -59,6 +61,8 @@ export interface RemoteRadio {
     /** SHA-256 of its key, hex; empty without one. */
     keyHash: string;
     maxConnections: number;
+    /** The app writes and subscribes in one operation. */
+    writeAndSubscribe: boolean;
 }
 /** A radio as `getStatus` lists it - without its token. */
 export interface RadioInfo {
@@ -71,6 +75,7 @@ export interface RadioInfo {
     lastSeen: number;
     advertisements: number;
     gatt: boolean;
+    writeAndSubscribe: boolean;
 }
 export interface RadioRegistration {
     radio: RemoteRadio;

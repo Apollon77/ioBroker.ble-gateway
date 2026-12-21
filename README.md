@@ -83,8 +83,9 @@ A radio can connect devices for the gateway too — the commands of the
 [GATT proxy](#gatt-proxy) then run on the tablet. Two sides have to agree:
 
 - the app offers it: its `hello` carries `gatt: true`, a `key` (16–128 letters,
-  digits, `_`, `-`; the app's own secret, made once) and `maxConnections`
-  (1–16, default 4);
+  digits, `_`, `-`; the app's own secret, made once), `maxConnections`
+  (1–16, default 4) and, if it knows the operation of that name,
+  `writeAndSubscribe: true` (0.4.0, see below);
 - the user of the gateway allows it: `radios.<id>.allowGatt` (created with the
   radio, `false` at first). The gateway keeps a hash of the key in the radio's
   object; a radio that registers under the same id with another key loses the
@@ -113,6 +114,24 @@ Between gateway and app, through the same socket:
   app ── sendTo('ble-gateway.0', 'radio:disconnected', { token, conn, reason }) ──▶
   ble-gateway.0 ── sendToUI({ op: 'gatt', allowed }) ──▶ app            allowGatt changed
 ```
+
+**`writeAndSubscribe`** (0.4.0) is what Matter devices need. It is one operation:
+
+```
+  { op: 'writeAndSubscribe', req, conn, characteristic, service?, data /* HEX */, withoutResponse: false,
+    subscribeCharacteristic, subscribeService? }
+```
+
+The app writes `data` to `characteristic`, waits for the write response, enables
+the notifications or indications of `subscribeCharacteristic` at once and then
+answers with one `radio:result`. It does not ask the gateway in between. On
+Android: `writeCharacteristic`, in `onCharacteristicWrite` without delay
+`setCharacteristicNotification(…, true)` and `writeDescriptor` of `2902`
+(`ENABLE_INDICATION_VALUE` where the characteristic only indicates), in
+`onDescriptorWrite` the result. Values may come before that and are sent as
+`radio:notify` right away. The gateway sends the operation only to an app that
+said `writeAndSubscribe: true`; it does not replace it by a write and a
+subscribe.
 
 `conn` is the app's number of a connection, `req` the gateway's number of a
 request; `gattAllowed` in the answer to the registration says whether the
@@ -148,7 +167,8 @@ sendTo('ble-gateway.0', 'unsubscribe', {});                            // all of
 ### `getStatus`
 ```js
 sendTo('ble-gateway.0', 'getStatus', null, res => console.log(res));
-// { controller: {hciId, powerState, scanning}, subscribers, subscriptions: [...] }
+// { features: ['gattWriteAndSubscribe'], controller: {hciId, powerState, scanning}, subscribers, subscriptions: [...] }
+// `features` (0.4.0): commands that older gateways do not know. They do not answer an unknown command.
 ```
 
 ### Receiving packets — `blePacket` (gateway → your adapter)
@@ -180,10 +200,11 @@ UUIDs may be short (`fff1`) or long. Every command answers `{ ok: true, … }` o
 
 | Command               | Payload                                                              | Answer                                                   |
 |-----------------------|----------------------------------------------------------------------|----------------------------------------------------------|
-| `gattConnect`         | `{ address, discoverTimeoutMs?, connectTimeoutMs?, mtu?, radio? }`   | `{ ok, connectionId, address, characteristics[], mtu, radio }` |
+| `gattConnect`         | `{ address, discoverTimeoutMs?, connectTimeoutMs?, mtu?, radio?, writeAndSubscribe? }` | `{ ok, connectionId, address, characteristics[], mtu, radio }` |
 | `gattSubscribe`       | `{ connectionId, characteristic, service?, passive? }`               | `{ ok }`                                                 |
 | `gattUnsubscribe`     | `{ connectionId, characteristic, service? }`                         | `{ ok }`                                                 |
 | `gattWrite`           | `{ connectionId, characteristic, service?, data, withoutResponse? }` | `{ ok }`                                                 |
+| `gattWriteAndSubscribe` | `{ connectionId, characteristic, service?, data, withoutResponse?, subscribeCharacteristic, subscribeService? }` | `{ ok }` |
 | `gattRead`            | `{ connectionId, characteristic, service? }`                         | `{ ok, data }`                                           |
 | `gattDescriptors`     | `{ connectionId, characteristic, service? }`                         | `{ ok, descriptors[] }`                                  |
 | `gattReadDescriptor`  | `{ connectionId, characteristic, service?, descriptor }`             | `{ ok, data }`                                           |
@@ -204,6 +225,15 @@ UUIDs may be short (`fff1`) or long. Every command answers `{ ok: true, … }` o
   without writing its CCCD — for devices that notify without one. A normal
   `gattSubscribe` on such a characteristic fails with
   `ATT error 0x0a (attribute not found)`, so a client can retry with `passive`.
+- `gattWriteAndSubscribe` (0.4.0) writes, waits for the write response and then
+  enables the notifications or indications of `subscribeCharacteristic`, all in
+  one step next to the radio. Nothing gets in between, neither another command
+  of the connection nor the message bus. Handshakes whose answer comes as an
+  indication need that, such as Matter's BTP (write C1, subscribe C2): with two
+  commands the device answers, or gives up, before the subscription is there. A
+  value may arrive as `gattNotify` before the command is answered. Give
+  `writeAndSubscribe: true` to `gattConnect` if the connection needs it: remote
+  radios whose app cannot do it are passed over then.
 - `gattDescriptors` lists the descriptor UUIDs of a characteristic (e.g.
   `["2902", "2901"]`); `descriptor` may be short or long.
 - An error response of the device (e.g. *write not permitted*) fails the command
@@ -296,6 +326,10 @@ service UUID as plain string, like before.
    Placeholder for the next version (at the beginning of the line):
    ### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+* (@GermanBluefox) GATT proxy: new command `gattWriteAndSubscribe` writes a characteristic and subscribes to another one on the write response, in one step on the own controller and in the app of a remote radio. Matter devices need it for their handshake (BTP). `getStatus` lists it in `features`, `gattConnect` accepts `writeAndSubscribe` to pass over radios that cannot do it
+* (@GermanBluefox) `unsubscribe` without a subscription id also closes the GATT connections made through remote radios
+
 ### 0.3.0 (2026-12-17)
 * (@GermanBluefox) Remote radios: apps (ioBroker.visu for Android) register through the web adapter's socket and deliver the advertisements they receive; subscribers get them like those of the own controller, `blePacket.radio` names the radio
 * (@GermanBluefox) New Bluetooth adapter setting "None": the gateway uses only remote radios and needs no Bluetooth on the host

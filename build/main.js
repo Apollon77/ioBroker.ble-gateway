@@ -26,11 +26,15 @@ function radioIdOf(stateId) {
     const parts = stateId.split('.');
     return parts[parts.length - 2] || '';
 }
+// Commands a client may have to know about beforehand (`getStatus`): an older
+// gateway does not answer a command it does not know.
+const FEATURES = ['gattWriteAndSubscribe'];
 const GATT_COMMANDS = new Set([
     'gattConnect',
     'gattSubscribe',
     'gattUnsubscribe',
     'gattWrite',
+    'gattWriteAndSubscribe',
     'gattRead',
     'gattDescriptors',
     'gattReadDescriptor',
@@ -820,6 +824,7 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             case 'getStatus':
                 if (obj.callback) {
                     this.sendTo(obj.from, obj.command, {
+                        features: FEATURES,
                         controller: this.noController() ? null : this.controllerInfo(),
                         radios: this.radios.info().map(r => ({
                             ...r,
@@ -983,8 +988,9 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             }
         }
     }
-    // Why a radio cannot connect devices, or undefined if it can.
-    radioRefusal(radioId) {
+    // Why a radio cannot connect devices (or not one that needs a write and
+    // subscribe in one step), or undefined if it can.
+    radioRefusal(radioId, writeAndSubscribe = false) {
         const radio = this.radios.get(radioId);
         if (!radio) {
             return `Radio ${radioId} is not connected`;
@@ -995,13 +1001,16 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
         if (!this.gattAllowed.has(radioId)) {
             return `Radio ${radioId} is not allowed to connect devices (radios.${radioId}.allowGatt)`;
         }
+        if (writeAndSubscribe && !radio.writeAndSubscribe) {
+            return (0, radio_gatt_1.noWriteAndSubscribe)(radioId);
+        }
         return undefined;
     }
     // Which radio connects a device: the one named, else the own controller where
     // it heard the device, unless a radio heard it clearly louder (chooseRadio),
     // else a radio that heard it, else the own controller as before - or,
     // without one, the first radio to hear it.
-    async pickRadio(address, named, discoverMs) {
+    async pickRadio(address, named, discoverMs, writeAndSubscribe) {
         const local = !this.noController();
         if (typeof named === 'string' && named) {
             if (named === radios_1.LOCAL_RADIO) {
@@ -1010,13 +1019,13 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
                 }
                 return radios_1.LOCAL_RADIO;
             }
-            const refusal = this.radioRefusal(named);
+            const refusal = this.radioRefusal(named, writeAndSubscribe);
             if (refusal) {
                 throw new Error(refusal);
             }
             return named;
         }
-        const choice = (0, radios_1.chooseRadio)(this.heard.get(address), Date.now(), local, r => this.radioRefusal(r));
+        const choice = (0, radios_1.chooseRadio)(this.heard.get(address), Date.now(), local, r => this.radioRefusal(r, writeAndSubscribe));
         if (!('refusals' in choice)) {
             return choice.radio;
         }
@@ -1045,7 +1054,7 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
                 }
             };
             entry.heard = (radio) => {
-                if (radio !== radios_1.LOCAL_RADIO && !this.radioRefusal(radio)) {
+                if (radio !== radios_1.LOCAL_RADIO && !this.radioRefusal(radio, writeAndSubscribe)) {
                     cleanup();
                     resolve(radio);
                 }
@@ -1194,6 +1203,9 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
                 case 'gattWrite':
                     await via.write(owner, msg);
                     break;
+                case 'gattWriteAndSubscribe':
+                    await via.writeAndSubscribe(owner, msg);
+                    break;
                 case 'gattRead':
                     result = { ok: true, data: await via.read(owner, msg) };
                     break;
@@ -1232,7 +1244,7 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             .trim()
             .toLowerCase();
         const discoverMs = Math.min(parseInt(String(payload?.discoverTimeoutMs), 10) || 15000, 60000);
-        const radioId = await this.pickRadio(address, payload?.radio, discoverMs);
+        const radioId = await this.pickRadio(address, payload?.radio, discoverMs, !!payload?.writeAndSubscribe);
         if (radioId === radios_1.LOCAL_RADIO) {
             const remote = this.radioGatt.ownerOf(address);
             if (remote) {
@@ -1349,7 +1361,7 @@ class BleGatewayAdapter extends adapter_core_1.Adapter {
             // "Everything of mine" — the client is shutting down, so its GATT
             // connections go too.
             await this.removeSubscriptionsFor(subscriberId);
-            const closed = await this.gatt.dropOwner(subscriberId);
+            const closed = (await this.gatt.dropOwner(subscriberId)) + (await this.radioGatt.dropOwner(subscriberId));
             await this.maybeUnwatch(subscriberId);
             this.log.info(`Unsubscribed all of ${subscriberId}${closed ? ` and closed ${closed} GATT connection(s)` : ''}`);
         }

@@ -100,6 +100,7 @@ class RadioRegistry {
         const gatt = h.gatt === true && !!keyHash;
         const max = Number(h.maxConnections);
         const maxConnections = Number.isInteger(max) && max > 0 ? Math.min(max, 16) : exports.DEFAULT_RADIO_CONNECTIONS;
+        const writeAndSubscribe = gatt && h.writeAndSubscribe === true;
         const existing = this.radios.get(id);
         if (existing && existing.clientId === clientId) {
             existing.lastSeen = now;
@@ -109,6 +110,7 @@ class RadioRegistry {
             existing.gatt = gatt;
             existing.keyHash = keyHash;
             existing.maxConnections = maxConnections;
+            existing.writeAndSubscribe = writeAndSubscribe;
             return { radio: existing, isNew: false };
         }
         const radio = {
@@ -125,6 +127,7 @@ class RadioRegistry {
             gatt,
             keyHash,
             maxConnections,
+            writeAndSubscribe,
         };
         this.radios.set(id, radio);
         return existing ? { radio, isNew: false, replaced: existing } : { radio, isNew: true };
@@ -179,6 +182,7 @@ class RadioRegistry {
             lastSeen: r.lastSeen,
             advertisements: r.advertisements,
             gatt: r.gatt,
+            writeAndSubscribe: r.writeAndSubscribe,
         }));
     }
 }

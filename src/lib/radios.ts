@@ -76,6 +76,8 @@ export interface RadioHello {
     gatt?: boolean;
     /** How many GATT connections the radio holds at once (default 4). */
     maxConnections?: number;
+    /** The app knows the operation `writeAndSubscribe` (see radio-gatt.ts); Matter devices need it. */
+    writeAndSubscribe?: boolean;
 }
 
 /** A registered radio. */
@@ -99,6 +101,8 @@ export interface RemoteRadio {
     /** SHA-256 of its key, hex; empty without one. */
     keyHash: string;
     maxConnections: number;
+    /** The app writes and subscribes in one operation. */
+    writeAndSubscribe: boolean;
 }
 
 /** A radio as `getStatus` lists it - without its token. */
@@ -112,6 +116,7 @@ export interface RadioInfo {
     lastSeen: number;
     advertisements: number;
     gatt: boolean;
+    writeAndSubscribe: boolean;
 }
 
 export interface RadioRegistration {
@@ -178,6 +183,7 @@ export class RadioRegistry {
         const gatt = h.gatt === true && !!keyHash;
         const max = Number(h.maxConnections);
         const maxConnections = Number.isInteger(max) && max > 0 ? Math.min(max, 16) : DEFAULT_RADIO_CONNECTIONS;
+        const writeAndSubscribe = gatt && h.writeAndSubscribe === true;
         const existing = this.radios.get(id);
         if (existing && existing.clientId === clientId) {
             existing.lastSeen = now;
@@ -187,6 +193,7 @@ export class RadioRegistry {
             existing.gatt = gatt;
             existing.keyHash = keyHash;
             existing.maxConnections = maxConnections;
+            existing.writeAndSubscribe = writeAndSubscribe;
             return { radio: existing, isNew: false };
         }
         const radio: RemoteRadio = {
@@ -203,6 +210,7 @@ export class RadioRegistry {
             gatt,
             keyHash,
             maxConnections,
+            writeAndSubscribe,
         };
         this.radios.set(id, radio);
         return existing ? { radio, isNew: false, replaced: existing } : { radio, isNew: true };
@@ -263,6 +271,7 @@ export class RadioRegistry {
             lastSeen: r.lastSeen,
             advertisements: r.advertisements,
             gatt: r.gatt,
+            writeAndSubscribe: r.writeAndSubscribe,
         }));
     }
 }

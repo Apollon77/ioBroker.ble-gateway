@@ -67,6 +67,8 @@ function normalizeUuid(u) {
     return s.length > 0 && s.length < 4 ? s.padStart(4, '0') : s;
 }
 const DEFAULT_REQUEST_TIMEOUT_MS = 10000;
+// Two operations of 5 s each on the gateway, plus the way.
+const WRITE_AND_SUBSCRIBE_TIMEOUT_MS = 13000;
 // The gateway may wait up to 15 s for the controller to power on before it answers a subscribe.
 const SUBSCRIBE_TIMEOUT_MS = 20000;
 // Delay after the gateway's `alive` turned true, so it can finish its start-up first.
@@ -137,6 +139,40 @@ class BleGattConnection {
             data: data.toString('hex'),
             withoutResponse,
         });
+    }
+    /**
+     * Write a value (write request) and, as soon as the device confirmed it, enable
+     * notifications of another characteristic - in one step on the gateway, with no way
+     * over the message bus in between (gateway 0.4.0). For handshakes whose answer comes
+     * as a notification, such as Matter's BTP. `onData` is in place before anything is
+     * sent, so it can be called before this resolves.
+     */
+    async writeAndSubscribe(characteristic, data, subscribeCharacteristic, onData, options = {}) {
+        const key = this.key(subscribeCharacteristic, options.subscribeService);
+        const previous = this.notifyHandlers.get(key);
+        this.notifyHandlers.set(key, onData);
+        try {
+            await this.client.request('gattWriteAndSubscribe', {
+                connectionId: this.id,
+                characteristic,
+                service: options.service,
+                data: data.toString('hex'),
+                withoutResponse: !!options.withoutResponse,
+                subscribeCharacteristic,
+                subscribeService: options.subscribeService,
+            }, WRITE_AND_SUBSCRIBE_TIMEOUT_MS);
+        }
+        catch (e) {
+            if (this.notifyHandlers.get(key) === onData) {
+                if (previous) {
+                    this.notifyHandlers.set(key, previous);
+                }
+                else {
+                    this.notifyHandlers.delete(key);
+                }
+            }
+            throw e;
+        }
     }
     async read(characteristic, service) {
         const r = await this.client.request('gattRead', {
@@ -252,6 +288,14 @@ class BleGatewayClient {
         return this.gatewayAlive;
     }
     /**
+     * Watch the gateway without subscribing to anything (`handleStateChange()` keeps
+     * `isGatewayAlive()` up to date from then on). Resolves with whether it is running.
+     */
+    async watch() {
+        await this.ensureWatching();
+        return this.gatewayAlive;
+    }
+    /**
      * Register (or replace) a subscription and start receiving packets.
      * If the gateway is not running, the subscription is sent as soon as it starts.
      * Re-subscribes automatically if the gateway restarts.
@@ -297,6 +341,7 @@ class BleGatewayClient {
             connectTimeoutMs,
             ...(opts.mtu ? { mtu: opts.mtu } : {}),
             ...(opts.radio ? { radio: opts.radio } : {}),
+            ...(opts.writeAndSubscribe ? { writeAndSubscribe: true } : {}),
         }, 
         // discovery + link + service discovery (10 s on the gateway) + margin
         discoverTimeoutMs + connectTimeoutMs + 15000);
@@ -311,12 +356,15 @@ class BleGatewayClient {
     request(command, message, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
         return new Promise((resolve, reject) => {
             let settled = false;
-            const timer = this.adapter.setTimeout(() => {
+            const onTimeout = () => {
                 if (!settled) {
                     settled = true;
                     reject(new BleGatewayTimeoutError(`${this.gateway} did not answer ${command} within ${timeoutMs} ms`));
                 }
-            }, timeoutMs);
+            };
+            // destroy() mostly runs in "unload", where an adapter sets no timers any more. The timeout of
+            // sendTo below ends the request then.
+            const timer = this.destroyed ? undefined : this.adapter.setTimeout(onTimeout, timeoutMs);
             this.adapter.sendTo(this.gateway, command, message, (res) => {
                 if (settled) {
                     return;

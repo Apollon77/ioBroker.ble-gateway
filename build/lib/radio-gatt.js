@@ -9,6 +9,8 @@
 //                   { op: 'connect', req, address, connectTimeoutMs, mtu? }
 //                   { op: 'subscribe' | 'unsubscribe' | 'read' | 'descriptors', req, conn, characteristic, service?, passive? }
 //                   { op: 'write', req, conn, characteristic, service?, data, withoutResponse? }
+//                   { op: 'writeAndSubscribe', req, conn, characteristic, service?, data, withoutResponse?,
+//                     subscribeCharacteristic, subscribeService? }
 //                   { op: 'readDescriptor' | 'writeDescriptor', req, conn, characteristic, service?, descriptor, data? }
 //                   { op: 'disconnect', req, conn }
 //   app → gateway   sendTo 'radio:result' { token, req, ok: true, conn?, characteristics?, mtu?, data?, descriptors? }
@@ -20,11 +22,18 @@
 // its request timed out is answered with code STALE, and the app drops what
 // it connected for it.
 //
+// 'writeAndSubscribe' is one command on purpose: the app writes, and on the
+// write response enables the notifications at once, without asking the gateway
+// in between - two commands would put two trips over socket and Wi-Fi into a
+// handshake that does not wait for them (Matter's BTP). It is only sent to an
+// app that said `writeAndSubscribe: true` in its hello; it is never split.
+//
 // Every connection belongs to the instance that opened it, as in the GATT
 // proxy. The operations of one connection never overlap; one connect at a
 // time per radio. A radio that goes takes its connections with it.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RadioGatt = exports.RADIO_CONNECT_EXTRA_MS = exports.RADIO_OP_TIMEOUT_MS = exports.RADIO_CONNECTION_PREFIX = void 0;
+exports.noWriteAndSubscribe = noWriteAndSubscribe;
 const uuid_1 = require("./uuid");
 /** Prefix of the ids of connections through a radio. */
 exports.RADIO_CONNECTION_PREFIX = 'rgatt';
@@ -217,6 +226,33 @@ class RadioGatt {
         return this.op(owner, p, 'unsubscribe', {}, exports.RADIO_OP_TIMEOUT_MS, 'Unsubscribe').then(() => undefined);
     }
     write(owner, p) {
+        return this.writeOp(owner, p, 'write', {}, 'Write');
+    }
+    /** Write, and subscribe on the write response: one command for the app (see the header). */
+    writeAndSubscribe(owner, p) {
+        let source;
+        try {
+            const c = this.getConn(owner, p?.connectionId);
+            if (!str(p?.subscribeCharacteristic)) {
+                throw new Error('subscribeCharacteristic is required');
+            }
+            source = characteristicKey({ characteristic: p.subscribeCharacteristic, service: p.subscribeService });
+            if (!c.keys.has(source.key)) {
+                throw new Error(`Characteristic ${source.key} not found on ${c.address}`);
+            }
+            if (this.host.radio(c.radio)?.writeAndSubscribe === false) {
+                throw new Error(noWriteAndSubscribe(c.radio));
+            }
+        }
+        catch (e) {
+            return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+        }
+        return this.writeOp(owner, p, 'writeAndSubscribe', {
+            subscribeCharacteristic: source.uuid,
+            ...(source.service ? { subscribeService: source.service } : {}),
+        }, 'Write and subscribe');
+    }
+    writeOp(owner, p, op, extra, what) {
         const hex = String(p?.data ?? '');
         if (!HEX_RE.test(hex)) {
             return Promise.reject(new Error('data must be a HEX string'));
@@ -245,7 +281,7 @@ class RadioGatt {
             // A long write: one prepare-write round trip per part.
             timeoutMs += Math.ceil(length / (c.mtu - 5)) * 200;
         }
-        return this.op(owner, p, 'write', { data: hex.toLowerCase(), withoutResponse: !!p.withoutResponse }, timeoutMs, 'Write').then(() => undefined);
+        return this.op(owner, p, op, { data: hex.toLowerCase(), withoutResponse: !!p.withoutResponse, ...extra }, timeoutMs, what).then(() => undefined);
     }
     read(owner, p) {
         return this.op(owner, p, 'read', {}, exports.RADIO_OP_TIMEOUT_MS, 'Read').then(a => hexOf(a.data));
@@ -465,6 +501,10 @@ class RadioGatt {
     }
 }
 exports.RadioGatt = RadioGatt;
+/** Why a radio cannot serve a connection that needs `gattWriteAndSubscribe`. */
+function noWriteAndSubscribe(radioId) {
+    return `Radio ${radioId} cannot write and subscribe in one step (its app is too old for Matter devices)`;
+}
 function hexOf(value) {
     const s = typeof value === 'string' ? value : '';
     return HEX_RE.test(s) ? s.toLowerCase() : '';

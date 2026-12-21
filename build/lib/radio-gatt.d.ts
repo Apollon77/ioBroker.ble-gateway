@@ -1,6 +1,6 @@
 import type { AdapterTimers } from './timers';
 import type { RemoteRadio } from './radios';
-import type { GattCharPayload, GattConnectPayload, GattConnectResult, GattConnectionInfo, GattDescriptorPayload, GattDescriptorWritePayload, GattSubscribePayload, GattWritePayload } from '../types';
+import type { GattCharPayload, GattConnectPayload, GattConnectResult, GattConnectionInfo, GattDescriptorPayload, GattDescriptorWritePayload, GattSubscribePayload, GattWriteAndSubscribePayload, GattWritePayload } from '../types';
 interface MinimalLogger {
     info(msg: string): void;
     warn(msg: string): void;
@@ -55,6 +55,9 @@ export declare class RadioGatt {
     subscribe(owner: string, p: GattSubscribePayload): Promise<void>;
     unsubscribe(owner: string, p: GattCharPayload): Promise<void>;
     write(owner: string, p: GattWritePayload): Promise<void>;
+    /** Write, and subscribe on the write response: one command for the app (see the header). */
+    writeAndSubscribe(owner: string, p: GattWriteAndSubscribePayload): Promise<void>;
+    private writeOp;
     read(owner: string, p: GattCharPayload): Promise<string>;
     descriptors(owner: string, p: GattCharPayload): Promise<string[]>;
     readDescriptor(owner: string, p: GattDescriptorPayload): Promise<string>;
@@ -102,4 +105,6 @@ export declare class RadioGatt {
     private close;
     private cleanup;
 }
+/** Why a radio cannot serve a connection that needs `gattWriteAndSubscribe`. */
+export declare function noWriteAndSubscribe(radioId: string): string;
 export {};
