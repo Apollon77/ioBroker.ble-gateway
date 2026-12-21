@@ -326,7 +326,7 @@ service UUID as plain string, like before.
    Placeholder for the next version (at the beginning of the line):
    ### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 0.4.0 (2026-12-21)
 * (@GermanBluefox) GATT proxy: new command `gattWriteAndSubscribe` writes a characteristic and subscribes to another one on the write response, in one step on the own controller and in the app of a remote radio. Matter devices need it for their handshake (BTP). `getStatus` lists it in `features`, `gattConnect` accepts `writeAndSubscribe` to pass over radios that cannot do it
 * (@GermanBluefox) `unsubscribe` without a subscription id also closes the GATT connections made through remote radios
 
@@ -350,9 +350,6 @@ service UUID as plain string, like before.
 
 ### 0.1.3 (2026-11-28)
 * (@GermanBluefox) The Bluetooth controller is registered as used with js-controller 8, so other adapters (e.g. bluetooth-player) leave it alone. Controllers that other instances use are marked in the list and give a warning
-
-### 0.1.2 (2026-11-23)
-* (@GermanBluefox) Updated packages
 
 Older changes are in [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 

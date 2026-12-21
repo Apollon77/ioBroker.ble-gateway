@@ -1,4 +1,7 @@
 # Older changes
+## 0.1.2 (2026-11-23)
+* (@GermanBluefox) Updated packages
+
 ## 0.1.1 (2026-11-23)
 * (@GermanBluefox) Corrected the translations of the 0.1.0 release notes; releases are published to npm with trusted publishing now.
 
