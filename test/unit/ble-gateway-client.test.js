@@ -165,6 +165,37 @@ describe('BleGatewayClient', () => {
         expect(fake.logs.warn.filter(m => m.includes('subscribe'))).to.deep.equal([]);
     });
 
+    it('unsubscribes again when an older subscribe finished after the newer one and the unsubscribe', async () => {
+        const fake = fakeAdapter();
+        const client = new BleGatewayClient(fake.adapter);
+        const subscribing = client.subscribe('s1', {}, () => {});
+        await tick();
+        client.handleStateChange(ALIVE, { val: false });
+        client.handleStateChange(ALIVE, { val: true });
+        await tick();
+        const [first, second] = fake.commands('subscribe');
+        second.callback({ ok: true });
+        await tick();
+        const unsubscribing = client.unsubscribe('s1');
+        fake.commands('unsubscribe')[0].callback({ ok: true });
+        await unsubscribing;
+        first.callback({ ok: true });
+        await tick();
+        expect(fake.commands('unsubscribe')).to.have.length(2);
+        expect(fake.commands('unsubscribe')[1].message).to.deep.equal({ subscriptionId: 's1' });
+        fake.commands('unsubscribe')[1].callback({ ok: true });
+        await subscribing;
+    });
+
+    it('never sends an unsubscribe of everything for a packet with an empty subscription id', async () => {
+        const fake = fakeAdapter();
+        const client = new BleGatewayClient(fake.adapter);
+        expect(await client.watch()).to.equal(true);
+        expect(client.handleMessage(packet(''))).to.equal(true);
+        expect(fake.commands('unsubscribe')).to.deep.equal([]);
+        expect(fake.logs.warn.concat(fake.logs.debug).some(m => m.includes('invalid'))).to.equal(true);
+    });
+
     it('reports a failure of the newest subscribe', async () => {
         const fake = fakeAdapter();
         const changes = [];
