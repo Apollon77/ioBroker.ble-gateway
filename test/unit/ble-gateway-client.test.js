@@ -187,6 +187,44 @@ describe('BleGatewayClient', () => {
         await subscribing;
     });
 
+    it('unsubscribes a subscription the gateway registered after destroy', async () => {
+        const fake = fakeAdapter();
+        const client = new BleGatewayClient(fake.adapter);
+        const subscribing = client.subscribe('s1', {}, () => {});
+        await tick();
+        const [subscribe] = fake.commands('subscribe');
+        const destroying = client.destroy();
+        fake.commands('unsubscribe')[0].callback({ ok: true });
+        await destroying;
+        subscribe.callback({ ok: true });
+        await tick();
+        expect(fake.commands('unsubscribe').map(request => request.message)).to.deep.equal([
+            {},
+            { subscriptionId: 's1' },
+        ]);
+        fake.commands('unsubscribe')[1].callback({ ok: true });
+        await subscribing;
+    });
+
+    it('unsubscribes a subscription the gateway confirmed while destroy waited for its answer', async () => {
+        const fake = fakeAdapter();
+        const client = new BleGatewayClient(fake.adapter);
+        const subscribing = client.subscribe('s1', {}, () => {});
+        await tick();
+        const [subscribe] = fake.commands('subscribe');
+        const destroying = client.destroy();
+        subscribe.callback({ ok: true });
+        await tick();
+        fake.commands('unsubscribe')[0].callback({ ok: true });
+        await destroying;
+        expect(fake.commands('unsubscribe').map(request => request.message)).to.deep.equal([
+            {},
+            { subscriptionId: 's1' },
+        ]);
+        fake.commands('unsubscribe')[1].callback({ ok: true });
+        await subscribing;
+    });
+
     it('never sends an unsubscribe of everything for a packet with an empty subscription id', async () => {
         const fake = fakeAdapter();
         const client = new BleGatewayClient(fake.adapter);

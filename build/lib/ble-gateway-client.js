@@ -514,6 +514,8 @@ class BleGatewayClient {
         this.destroyed = true;
         this.clearFlushTimer();
         this.pending.clear();
+        // Before the unsubscribe, so that a subscribe answered meanwhile counts as removed and is dropped again
+        this.entries.clear();
         // An "unsubscribe all" makes the gateway close our GATT connections too.
         if (this.gatewayAlive || !this.aliveKnown) {
             await this.send('unsubscribe', {});
@@ -522,7 +524,6 @@ class BleGatewayClient {
             conn.dispatchDisconnect('client destroyed');
         }
         this.gattConnections.clear();
-        this.entries.clear();
         if (this.watching) {
             this.watching = null;
             try {
@@ -602,7 +603,7 @@ class BleGatewayClient {
         }
         if (this.destroyed || this.entries.get(subscriptionId) !== entry) {
             // The gateway may register a subscription after the unsubscribe for it arrived
-            if (!error && !this.destroyed && !this.entries.has(subscriptionId) && this.gatewayAlive) {
+            if (!error && !this.entries.has(subscriptionId) && this.gatewayAlive) {
                 await this.drop(subscriptionId);
             }
             return; // unsubscribed or replaced meanwhile
